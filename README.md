@@ -1,17 +1,16 @@
-
 <div align="center">
 
 # tul-netshell
 
 **A ∼87 KB native C99 binary (no Python, no Node.js, no shell spawning, no embedded HTTP server) uniting direct Linux `/proc` telemetry, LAN/UPnP probing, Cisco IOS-XE RESTCONF, eBPF/XDP prefix filtering, and a 7-tool read-only MCP `stdio` server for your custom local model.**
 
-![C99](https://img.shields.io/badge/C99-Native_Binary-3B82F6?style=flat-square&labelColor=1F2937)
-![Linux x86-64](https://img.shields.io/badge/Linux-x86--64-10B981?style=flat-square&labelColor=1F2937)
-![eBPF/XDP](https://img.shields.io/badge/eBPF%2FXDP-LPM_Trie-06B6D4?style=flat-square&labelColor=1F2937)
-![Cisco IOS-XE RESTCONF](https://img.shields.io/badge/Cisco_IOS--XE-RESTCONF-3B82F6?style=flat-square&labelColor=1F2937)
-![MCP 2025-11-25](https://img.shields.io/badge/MCP-2025--11--25-06B6D4?style=flat-square&labelColor=1F2937)
-![Read-Only](https://img.shields.io/badge/Mode-Read--Only-DC2626?style=flat-square&labelColor=1F2937)
-![License: MIT / Dual BSD-GPL](https://img.shields.io/badge/License-MIT_%2F_Dual_BSD--GPL-10B981?style=flat-square&labelColor=1F2937)
+![C99: Native Binary](docs/badges/c99.svg)
+![Linux: x86-64](docs/badges/linux.svg)
+![eBPF/XDP: LPM Trie](docs/badges/ebpf-xdp.svg)
+![Cisco IOS-XE: RESTCONF](docs/badges/ios-xe.svg)
+![MCP: 2025-11-25](docs/badges/mcp.svg)
+![Mode: Read-Only](docs/badges/read-only.svg)
+![License: MIT / Dual BSD-GPL](docs/badges/license.svg)
 
 [Why `tul-netshell`?](#why-tul-netshell) · [Architecture](#architecture) · [Modules & Layout](#modules--layout) · [Quick Start](#quick-start-build--test) · [Usage](#usage) · [Security Model](#security-model-scope--limits) · [License](#license)
 
