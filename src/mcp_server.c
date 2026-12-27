@@ -100,6 +100,31 @@ static int extract_json_int(const char *json, const char *key, int default_val)
     return atoi(v);
 }
 
+static int ct_streq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    size_t la = strlen(a), lb = strlen(b);
+    size_t maxl = (la > lb) ? la : lb;
+    unsigned char diff = (unsigned char)(la != lb);
+    for (size_t i = 0U; i < maxl; ++i) {
+        unsigned char ca = (i < la) ? (unsigned char)a[i] : 0U;
+        unsigned char cb = (i < lb) ? (unsigned char)b[i] : 0U;
+        diff |= (unsigned char)(ca ^ cb);
+    }
+    return diff == 0U;
+}
+
+static int mcp_auth_ok(const char *line)
+{
+    const char *req_tok = getenv("TUL_MCP_TOKEN");
+    if (!req_tok || req_tok[0] == '\0') return 1;
+    char got[256] = "";
+    if (!extract_json_string(line, "auth_token", got, sizeof(got))) {
+        return 0;
+    }
+    return ct_streq(req_tok, got);
+}
+
 static int wrap_tool_text(const char *id_raw, const char *text, int is_error, char *out, size_t cap)
 {
     char *esc = (char *)malloc(cap);
@@ -139,6 +164,14 @@ int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
     /* Notifications have no id and require no response. */
     if (!has_id || strncmp(method, "notifications/", 14U) == 0) {
         return 0;
+    }
+
+    /* Optional local-client token gate (set TUL_MCP_TOKEN to lock MCP to an authorized local host). */
+    if (!mcp_auth_ok(line)) {
+        snprintf(resp_out, resp_cap,
+                 "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32001,\"message\":\"Unauthorized: valid TUL_MCP_TOKEN required\"}}",
+                 id_raw);
+        return 1;
     }
 
     if (strcmp(method, "initialize") == 0) {

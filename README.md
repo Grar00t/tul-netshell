@@ -62,6 +62,8 @@ MCP `stdio` mode:
 ```sh
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n' | ./build/tul-netshell --mcp
 printf '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | ./build/tul-netshell --mcp
+# Optional local-client token binding (rejects requests without matching params.auth_token):
+TUL_MCP_TOKEN="<secret>" ./build/tul-netshell --mcp
 ```
 
 ## Scope and limits

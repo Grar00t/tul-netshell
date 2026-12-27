@@ -1,5 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "mcp_server.h"
@@ -7,6 +9,7 @@
 int main(void)
 {
     char resp[32768];
+    unsetenv("TUL_MCP_TOKEN");
 
     /* 1. initialize */
     assert(tul_mcp_handle_line(
@@ -64,6 +67,25 @@ int main(void)
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"shell_exec\"}}",
         resp, sizeof(resp)) == 1);
     assert(strstr(resp, "-32601") != NULL);
+
+    /* 7. Local-client auth gate (TUL_MCP_TOKEN) */
+    assert(setenv("TUL_MCP_TOKEN", "local-secret-niyah-token-99", 1) == 0);
+    /* Missing token -> rejected (-32001) */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\",\"params\":{}}",
+        resp, sizeof(resp)) == 1);
+    assert(strstr(resp, "-32001") != NULL);
+    /* Wrong token -> rejected (-32001) */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\",\"params\":{\"auth_token\":\"wrong\"}}",
+        resp, sizeof(resp)) == 1);
+    assert(strstr(resp, "-32001") != NULL);
+    /* Valid token -> accepted */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{\"auth_token\":\"local-secret-niyah-token-99\"}}",
+        resp, sizeof(resp)) == 1);
+    assert(strstr(resp, "\"tul_routes\"") != NULL);
+    unsetenv("TUL_MCP_TOKEN");
 
     puts("TEST_MCP_SERVER=PASS");
     return 0;
