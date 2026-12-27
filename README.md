@@ -184,11 +184,22 @@ Attaching needs `CAP_BPF` and `CAP_NET_ADMIN`. **Once attached, it can drop live
 | `ebpf/tul_xdp_drop.c` | eBPF/XDP LPM-trie prefix drop filter |
 | `tests/` | Unit & sanitizer tests |
 
+## Applied Use Cases
+
+- **Read-only AI / MCP network triage:** Connect Cisco MCP Inspector, Claude Code, or a local LLM via `--mcp` (`stdio`) or `--mcp-http 9000` (Streamable HTTP) to correlate Linux Netlink routes/RPF, live TCP port/TLS cert checks, and Cisco IOS-XE / ISE telemetry without exposing write permissions or shell access.
+- **Cisco IOS-XE & ISE operational diagnostics:** Query IOS-XE interfaces/routes over RESTCONF (RFC 8040) or NETCONF/YANG over SSH (port 830, RFC 6241/6242), and inspect Cisco ISE deployment nodes, certificates, policy sets, and per-identifier MnT sessions with mTLS and MnT rate-gating.
+- **DDoS & ACL pre-change verification:** Audit 5-tuple ACL rulesets offline for shadowed or overly broad `0.0.0.0/0` permits and generate RFC 5635 S-RTBH / RFC 8955 BGP FlowSpec previews paired with an optional Linux eBPF/XDP LPM-trie drop filter.
+- **Linux kernel drop & congestion hunting:** Enter `diagnose-view` (`--diagnose`) to inspect `/proc/net/{snmp,netstat,softnet_stat}` and Netlink `IFLA_XDP` drop counters, or run `--watch` for live per-interface PPS, RTT, and TCP retransmit deltas.
+
 ## Limits
 
-- Sends no `POST`, `PUT`, `PATCH`, or `DELETE` to IOS-XE devices.
+- Sends no `POST`, `PUT`, `PATCH`, or `DELETE` to IOS-XE or ISE devices, and rejects NETCONF `<edit-config>`/`<delete-config>`/`<copy-config>`/`<commit>` RPCs.
 - Tested on Linux x86-64 only. Windows is not supported yet.
 - Do not use it with production credentials outside your own lab. See [`SECURITY.md`](SECURITY.md).
+
+## Disclaimer
+
+This is an independent open-source community project and is not an official Cisco Systems product, nor is it endorsed or supported by Cisco. Cisco, IOS XE, ISE, and DevNet are trademarks of Cisco Systems, Inc.
 
 ## License
 
