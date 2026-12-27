@@ -18,7 +18,7 @@ Read-only network diagnostics, Linux kernel telemetry (`diagnose-view` + live `w
 - **Non-blocking port & banner scanner:** Bounded concurrency using `SOCK_NONBLOCK`, `poll()`, and `SO_ERROR` with RTT measurement and FIPS 180-4 SHA-256 receipts.
 - **NETCONF/YANG over SSH (port 830):** Read-only RFC 6241/6242 (`1.0` EOM and `1.1` chunked framing) via `libssh2` with SSH hostkey SHA-256 pinning / `known_hosts` verification (`capabilities`, `get`, `get-config` on `<running/>` only).
 - **Offline ACL & Mitigation Auditor:** Detects shadowed rules, broad `0.0.0.0/0` permits, and simulates 5-tuple First-Match verdicts; generates S-RTBH (RFC 5635) and BGP FlowSpec (RFC 8955) config previews without pushing to devices.
-- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 18 strictly read-only tools (including `tul_cisco_support`, `tul_cisco_cli_show`, `tul_cisco_fmc`, `tul_netconf`, `tul_cisco_restconf`, `tul_cisco_ise` with mTLS + MnT circuit breaker, `tul_tls_inspect`, and `tul_audit`) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
+- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 19 strictly read-only tools (including `tul_cisco_cloud` for Catalyst Center/Meraki, `tul_cisco_support`, `tul_cisco_cli_show`, `tul_cisco_fmc`, `tul_netconf`, `tul_cisco_restconf`, `tul_cisco_ise` with mTLS + MnT circuit breaker, `tul_tls_inspect`, and `tul_audit`) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
 
 [Build](#build) · [Terminal UI](#terminal-ui) · [Commands](#commands) · [Cisco IOS-XE](#cisco-ios-xe) · [MCP server](#mcp-server) · [XDP filter](#xdp-filter) · [Source layout](#source-layout) · [Limits](#limits)
 
@@ -70,6 +70,7 @@ Run one command and exit with `--cmd`. Add `--diagnose` for `diagnose-view` tele
 | `cli-show <show cmd>` | Read-only Cisco IOS/IOS-XE SSH `show` (port 22, strict 7-command allowlist + secret redaction) |
 | `fmc <op> [policy_uuid]` | Read-only Cisco Secure FMC REST v1 query (`server-version`, `domains`, `devices`, `access-policies`, `access-rules`, `network-objects`, `intrusion-policies`, `health-alerts`) |
 | `support <op> <arg>` | Read-only Cisco Support APIs via OAuth2 (`psirt-iosxe`, `psirt-nxos`, `psirt-cve`, `eox-pid`, `eox-sn`, `bug-id`, `bug-iosxe`) |
+| `cloud <op> [id]` | Read-only Catalyst Center (`dnac-devices`, `dnac-health`, `dnac-site-health`, `dnac-client-health`, `dnac-issues`) & Meraki (`meraki-orgs`, `meraki-networks`, `meraki-org-devices`, `meraki-org-statuses`, `meraki-net-devices`, `meraki-net-clients`) |
 | `path <ip>` | Netlink/`/proc` route lookup + RPF sanity check |
 | `acl-check <src> <dst> <proto> <port> <rules>` | Offline First-Match 5-tuple dry-run & shadow audit |
 | `nat [host] [ext]` | SSDP/UPnP gateway discovery, double-NAT & CGNAT check |
@@ -141,6 +142,7 @@ Strictly read-only (`capabilities`, `get`, `get-config` on `<running/>`); `<edit
 | `tul_cisco_cli_show` | Read-only Cisco IOS/IOS-XE SSH `show` over port 22 (7-command allowlist, hostkey SHA-256 pinning, secret redaction) |
 | `tul_cisco_fmc` | Read-only Cisco Secure FMC REST v1 queries (`server-version`, `domains`, `devices`, `access-policies`, `access-rules`, `network-objects`, `intrusion-policies`, `health-alerts`) |
 | `tul_cisco_support` | Read-only Cisco Support APIs via OAuth2 `client_credentials` (`psirt-iosxe`, `psirt-nxos`, `psirt-cve`, `eox-pid`, `eox-sn`, `bug-id`, `bug-iosxe`) |
+| `tul_cisco_cloud` | Read-only Cisco Catalyst Center (DNAC) and Meraki Dashboard HTTPS GET queries (`dnac-*`, `meraki-*`) |
 
 **Stdio transport:**
 
@@ -187,6 +189,7 @@ Attaching needs `CAP_BPF` and `CAP_NET_ADMIN`. **Once attached, it can drop live
 | `src/cisco_cli_ssh.c` | Read-only Cisco SSH `show` allowlist client (port 22 via `libssh2`, secret redaction) |
 | `src/cisco_fmc.c` | Read-only Cisco Secure FMC REST v1 client (HTTPS-only, `access-rules`, `FMC_CA_BUNDLE`, token wipe) |
 | `src/cisco_support.c` | Read-only Cisco Support APIs client (PSIRT / EoX / Bug Search, OAuth2 `client_credentials`, strict HTTPS) |
+| `src/cisco_cloud.c` | Read-only Catalyst Center (DNAC) and Meraki Dashboard HTTPS GET client (`X-Auth-Token` / `X-Cisco-Meraki-API-Key`, secret wipe) |
 | `src/netconf_ssh.c` | Read-only NETCONF/YANG over SSH client (port 830, RFC 6241/6242 via `libssh2`) |
 | `src/tul_util.c` | CIDR, MAC, JA4, Base64, SHA-256, ACL auditor, RTBH/FlowSpec previews |
 | `src/mcp_server.c` | MCP JSON-RPC 2.0 `stdio` & Streamable HTTP (`/mcp`, `/mcp/`) server + `TUL_MCP_TOKEN` auth gate |

@@ -1,5 +1,6 @@
 #include "mcp_server.h"
 #include "cisco_cli_ssh.h"
+#include "cisco_cloud.h"
 #include "cisco_fmc.h"
 #include "cisco_ise.h"
 #include "cisco_restconf.h"
@@ -118,6 +119,7 @@ static void format_tool_result(const char *id_json, const char *payload_text,
 
 static int handle_line_internal(const char *line, const char *bearer_tok,
                                 const char *ise_auth_hdr, const char *fmc_auth_hdr,
+                                const char *dnac_auth_hdr, const char *meraki_key_hdr,
                                 char *resp_out, size_t resp_cap, int *out_unauth)
 {
     if (out_unauth) {
@@ -187,6 +189,7 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
             "{\"name\":\"tul_cisco_cli_show\",\"description\":\"Read-only Cisco IOS/IOS-XE SSH show command (port 22, strict allowlist, hostkey SHA-256 pinning, secret redaction)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"enum\":[\"show version\",\"show ip interface brief\",\"show ip route\",\"show bgp summary\",\"show ospf neighbor\",\"show interfaces\",\"show inventory\"]}},\"required\":[\"command\"]}}",
             "{\"name\":\"tul_cisco_fmc\",\"description\":\"Read-only Cisco Secure FMC REST v1 query (devices, access-policies, access-rules, network-objects, intrusion-policies, health-alerts)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"server-version\",\"domains\",\"devices\",\"access-policies\",\"access-rules\",\"network-objects\",\"intrusion-policies\",\"health-alerts\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}",
             "{\"name\":\"tul_cisco_support\",\"description\":\"Read-only Cisco Support APIs via OAuth2 client_credentials (PSIRT advisories, EoX lifecycle, Bug Search)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"psirt-iosxe\",\"psirt-nxos\",\"psirt-cve\",\"eox-pid\",\"eox-sn\",\"bug-id\",\"bug-iosxe\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\",\"arg\"]}}",
+            "{\"name\":\"tul_cisco_cloud\",\"description\":\"Read-only Cisco Catalyst Center (DNAC) and Meraki Dashboard HTTPS GET queries\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"dnac-devices\",\"dnac-health\",\"dnac-site-health\",\"dnac-client-health\",\"dnac-issues\",\"meraki-orgs\",\"meraki-networks\",\"meraki-org-devices\",\"meraki-org-statuses\",\"meraki-net-devices\",\"meraki-net-clients\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}",
             NULL
         };
         size_t pos = (size_t)snprintf(resp_out, resp_cap,
@@ -450,6 +453,16 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
             } else {
                 snprintf(out, sizeof(out), "Missing op or arg parameter for tul_cisco_support");
             }
+        } else if (strcmp(tool, "tul_cisco_cloud") == 0) {
+            char op[32] = {0}, arg[96] = {0};
+            if (extract_json_str(line, "op", op, sizeof(op)) == 0) {
+                (void)extract_json_str(line, "arg", arg, sizeof(arg));
+                long code = 0;
+                rc = tul_cloud_query(op, arg[0] ? arg : NULL, dnac_auth_hdr, meraki_key_hdr,
+                                     out, sizeof(out), &code);
+            } else {
+                snprintf(out, sizeof(out), "Missing op parameter for tul_cisco_cloud");
+            }
         } else {
             snprintf(out, sizeof(out), "Unknown tool: %s", tool);
         }
@@ -466,7 +479,7 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
 
 int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
 {
-    return handle_line_internal(line, NULL, NULL, NULL, resp_out, resp_cap, NULL);
+    return handle_line_internal(line, NULL, NULL, NULL, NULL, NULL, resp_out, resp_cap, NULL);
 }
 
 int tul_mcp_serve_stdio(void)
@@ -548,7 +561,7 @@ static int write_http_response(char *out, size_t cap, int status, const char *re
         "%s%s%s"
         "Access-Control-Allow-Origin: *\r\n"
         "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization, X-ISE-Authorization, X-FMC-Authorization\r\n"
+        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization, X-ISE-Authorization, X-FMC-Authorization, X-DNAC-Authorization, X-Meraki-API-Key\r\n"
         "Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version\r\n"
         "\r\n"
         "%s",
@@ -603,7 +616,7 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
             http_out, http_cap, 200, "OK", "application/json", NULL,
             "{\"service\":\"tul-netshell\",\"version\":\"2.0.0\","
             "\"transport\":\"streamable-http\",\"endpoint\":\"/mcp\","
-            "\"tools\":18,\"read_only\":true}");
+            "\"tools\":19,\"read_only\":true}");
     }
 
     if (strcmp(path, "/mcp") != 0 && strcmp(path, "/mcp/") != 0) {
@@ -681,6 +694,20 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
         fmc_auth_ptr = fmc_auth;
     }
 
+    char dnac_auth[320] = {0};
+    const char *dnac_auth_ptr = NULL;
+    if (parse_http_header_val(raw_req, hdr_len, "X-DNAC-Authorization", dnac_auth, sizeof(dnac_auth)) == 0 &&
+        dnac_auth[0] != '\0') {
+        dnac_auth_ptr = dnac_auth;
+    }
+
+    char meraki_key[256] = {0};
+    const char *meraki_key_ptr = NULL;
+    if (parse_http_header_val(raw_req, hdr_len, "X-Meraki-API-Key", meraki_key, sizeof(meraki_key)) == 0 &&
+        meraki_key[0] != '\0') {
+        meraki_key_ptr = meraki_key;
+    }
+
     char *rpc_resp = (char *)malloc(16384U);
     if (!rpc_resp) {
         free(json_body);
@@ -688,7 +715,8 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
     }
     rpc_resp[0] = '\0';
     int unauth = 0;
-    int rc = handle_line_internal(json_body, bearer, ise_auth_ptr, fmc_auth_ptr, rpc_resp, 16384U, &unauth);
+    int rc = handle_line_internal(json_body, bearer, ise_auth_ptr, fmc_auth_ptr,
+                                  dnac_auth_ptr, meraki_key_ptr, rpc_resp, 16384U, &unauth);
     free(json_body);
 
     int out_n = -1;
