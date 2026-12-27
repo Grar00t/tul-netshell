@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="20" viewBox="0 0 132 20" role="img" aria-label="eBPF/XDP: LPM Trie">
+  <title>eBPF/XDP: LPM Trie</title>
+  <g shape-rendering="crispEdges">
+    <rect width="132" height="20" fill="#1F2937"/>
+    <rect x="70" width="62" height="20" fill="#06B6D4"/>
+  </g>
+  <g text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11" text-rendering="geometricPrecision">
+    <text x="35" y="14" fill="#FFFFFF">eBPF/XDP</text>
+    <text x="101" y="14" fill="#111827">LPM Trie</text>
+  </g>
+</svg>
