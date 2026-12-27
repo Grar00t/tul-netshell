@@ -1,5 +1,6 @@
 #include "term_raw.h"
 
+#include <poll.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -42,5 +43,24 @@ int tul_term_read_key(void)
         return -1;
     }
     return (int)c;
+}
+
+int tul_term_read_key_timeout(int timeout_ms)
+{
+    struct pollfd pfd;
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int rc = poll(&pfd, 1, timeout_ms);
+    if (rc == 0) {
+        return 0; /* timeout: no key pressed */
+    }
+    if (rc < 0) {
+        return -1;
+    }
+    if (pfd.revents & POLLIN) {
+        return tul_term_read_key();
+    }
+    return -1;
 }
 

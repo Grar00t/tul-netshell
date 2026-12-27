@@ -6,7 +6,7 @@
 
 int main(void)
 {
-    char out[4096];
+    char out[8192];
     assert(tul_exec_command("summary; id", out, sizeof(out), 0) != 0);
     assert(strstr(out, "BLOCKED") != NULL);
 
@@ -17,19 +17,54 @@ int main(void)
                             out, sizeof(out), 1) == 0);
     assert(strstr(out, "\"verdict\":\"permit\"") != NULL);
 
-    /* One-shot loopback audit (text & JSON) + negative control */
-    assert(tul_exec_command("audit 127.0.0.1 22,80 150", out, sizeof(out), 0) == 0);
-    assert(strstr(out, "=== TUL AUDIT: 127.0.0.1") != NULL);
-    assert(strstr(out, "[SHA256]") != NULL);
+    /* VRP-style view separation: user-view denies diag-* commands */
+    tul_view_t view = TUL_VIEW_USER;
+    assert(tul_exec_command_view("view", &view, out, sizeof(out), 0) == 0);
+    assert(strcmp(out, "user-view") == 0);
+    assert(tul_exec_command_view("diag-snmp", &view, out, sizeof(out), 0) != 0);
+    assert(strstr(out, "DENIED") != NULL);
+    assert(tul_exec_command_view("diag-xdp", &view, out, sizeof(out), 1) != 0);
+    assert(strstr(out, "diagnose-view") != NULL);
 
-    assert(tul_exec_command("audit 127.0.0.1 22,80 150", out, sizeof(out), 1) == 0);
-    assert(strstr(out, "\"audit_sha256\":\"") != NULL);
-    assert(strstr(out, "\"target\":\"127.0.0.1\"") != NULL);
+    /* Transition into diagnose-view and execute live kernel telemetry */
+    assert(tul_exec_command_view("diagnose", &view, out, sizeof(out), 0) == 0);
+    assert(view == TUL_VIEW_DIAGNOSE);
+    assert(tul_exec_command_view("diag-snmp", &view, out, sizeof(out), 1) == 0);
+    assert(strstr(out, "\"retrans_segs\":") != NULL);
+    assert(tul_exec_command_view("diag-netstat", &view, out, sizeof(out), 1) == 0);
+    assert(strstr(out, "\"listen_drops\":") != NULL);
+    assert(tul_exec_command_view("diag-softnet", &view, out, sizeof(out), 1) == 0);
+    assert(strstr(out, "\"time_squeeze\":") != NULL);
+    assert(tul_exec_command_view("diag-xdp lo", &view, out, sizeof(out), 1) == 0);
+    assert(strstr(out, "\"iface\":\"lo\"") != NULL);
 
-    assert(tul_exec_command("audit 127.0.0.1;id 22", out, sizeof(out), 0) != 0);
-    assert(strstr(out, "BLOCKED") != NULL);
+    /* Return to user-view restores access gate */
+    assert(tul_exec_command_view("return", &view, out, sizeof(out), 0) == 0);
+    assert(view == TUL_VIEW_USER);
+    assert(tul_exec_command_view("diag-softnet", &view, out, sizeof(out), 0) != 0);
+
+    /* Watch delta formatter test (non-TTY deterministic verification) */
+    tul_iface_t prev_if, curr_if;
+    memset(&prev_if, 0, sizeof(prev_if));
+    memset(&curr_if, 0, sizeof(curr_if));
+    snprintf(prev_if.name, sizeof(prev_if.name), "eth0");
+    snprintf(curr_if.name, sizeof(curr_if.name), "eth0");
+    curr_if.up = 1;
+    prev_if.rx_packets = 100; curr_if.rx_packets = 250;
+    prev_if.tx_packets = 50;  curr_if.tx_packets = 100;
+    prev_if.rx_bytes = 0;     curr_if.rx_bytes = 20480;
+    prev_if.tx_bytes = 0;     curr_if.tx_bytes = 10240;
+    prev_if.rx_dropped = 1;   curr_if.rx_dropped = 4;
+    prev_if.rx_errors = 0;    curr_if.rx_errors = 2;
+
+    assert(tul_format_watch_frame(&prev_if, 1, &curr_if, 1, 2.0,
+                                  12, 5, 3, 1, "1.1.1.1", 14.5, 1,
+                                  7ULL, 2ULL, out, sizeof(out)) == 0);
+    assert(strstr(out, "ESTAB=12 LISTEN=5 TIME_WAIT=3 CLOSE_WAIT=1") != NULL);
+    assert(strstr(out, "dTCP_RETRANS=7 dSOFTNET_DROP=2") != NULL);
+    assert(strstr(out, "RTT(1.1.1.1): 14.50 ms") != NULL);
+    assert(strstr(out, "eth0") != NULL);
 
     printf("test_tui: OK\n");
     return 0;
 }
-

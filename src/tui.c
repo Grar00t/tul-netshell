@@ -9,12 +9,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static double mono_now_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
 
 int tul_exec_command(const char *cmd, char *out, size_t out_cap, int as_json)
+{
+    tul_view_t v = TUL_VIEW_USER;
+    return tul_exec_command_view(cmd, &v, out, out_cap, as_json);
+}
+
+int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t out_cap, int as_json)
 {
     if (!cmd || !out || out_cap == 0) {
         return -1;
     }
+    tul_view_t cur_view = view ? *view : TUL_VIEW_USER;
     if (tul_has_shell_metachar(cmd)) {
         snprintf(out, out_cap, "[BLOCKED] shell metacharacters are forbidden in read-only mode");
         return -1;
@@ -38,6 +53,26 @@ int tul_exec_command(const char *cmd, char *out, size_t out_cap, int as_json)
         return -1;
     }
 
+    if (strcmp(argv[0], "view") == 0) {
+        const char *vn = (cur_view == TUL_VIEW_DIAGNOSE) ? "diagnose-view" : "user-view";
+        snprintf(out, out_cap, as_json ? "{\"view\":\"%s\"}" : "%s", vn);
+        return 0;
+    }
+    if (strcmp(argv[0], "diagnose") == 0 || strcmp(argv[0], "diagnose-view") == 0) {
+        if (view) {
+            *view = TUL_VIEW_DIAGNOSE;
+        }
+        snprintf(out, out_cap, as_json ? "{\"view\":\"diagnose-view\"}" : "Entered diagnose-view");
+        return 0;
+    }
+    if (strcmp(argv[0], "return") == 0 || strcmp(argv[0], "user-view") == 0) {
+        if (view) {
+            *view = TUL_VIEW_USER;
+        }
+        snprintf(out, out_cap, as_json ? "{\"view\":\"user-view\"}" : "Returned to user-view");
+        return 0;
+    }
+
     if (strcmp(argv[0], "summary") == 0) {
         return tul_get_summary(out, out_cap, as_json);
     }
@@ -50,23 +85,36 @@ int tul_exec_command(const char *cmd, char *out, size_t out_cap, int as_json)
         size_t pos = 0;
         if (as_json) {
             pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"interfaces\":[");
-            for (int i = 0; i < n && pos + 128U < out_cap; ++i) {
+            for (int i = 0; i < n && pos + 200U < out_cap; ++i) {
                 pos += (size_t)snprintf(out + pos, out_cap - pos,
                                         "%s{\"name\":\"%s\",\"ipv4\":\"%s\",\"up\":%s,"
-                                        "\"rx_bytes\":%llu,\"tx_bytes\":%llu}",
+                                        "\"rx_bytes\":%llu,\"rx_packets\":%llu,"
+                                        "\"rx_errors\":%llu,\"rx_dropped\":%llu,"
+                                        "\"tx_bytes\":%llu,\"tx_packets\":%llu,"
+                                        "\"tx_errors\":%llu,\"tx_dropped\":%llu}",
                                         i ? "," : "", ifs[i].name, ifs[i].ipv4,
                                         ifs[i].up ? "true" : "false",
                                         (unsigned long long)ifs[i].rx_bytes,
-                                        (unsigned long long)ifs[i].tx_bytes);
+                                        (unsigned long long)ifs[i].rx_packets,
+                                        (unsigned long long)ifs[i].rx_errors,
+                                        (unsigned long long)ifs[i].rx_dropped,
+                                        (unsigned long long)ifs[i].tx_bytes,
+                                        (unsigned long long)ifs[i].tx_packets,
+                                        (unsigned long long)ifs[i].tx_errors,
+                                        (unsigned long long)ifs[i].tx_dropped);
             }
             snprintf(out + pos, out_cap - pos, "]}");
         } else {
-            for (int i = 0; i < n && pos + 96U < out_cap; ++i) {
+            for (int i = 0; i < n && pos + 128U < out_cap; ++i) {
                 pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%-12s %-15s %-4s rx=%llu tx=%llu\n",
+                                        "%-14s %-15s %-4s rx=%llu(err=%llu drop=%llu) tx=%llu(err=%llu drop=%llu)\n",
                                         ifs[i].name, ifs[i].ipv4, ifs[i].up ? "UP" : "DOWN",
                                         (unsigned long long)ifs[i].rx_bytes,
-                                        (unsigned long long)ifs[i].tx_bytes);
+                                        (unsigned long long)ifs[i].rx_errors,
+                                        (unsigned long long)ifs[i].rx_dropped,
+                                        (unsigned long long)ifs[i].tx_bytes,
+                                        (unsigned long long)ifs[i].tx_errors,
+                                        (unsigned long long)ifs[i].tx_dropped);
             }
         }
         return 0;
@@ -337,8 +385,342 @@ int tul_exec_command(const char *cmd, char *out, size_t out_cap, int as_json)
         return tul_run_target_audit(argv[1], ports, tmo, out, out_cap, as_json);
     }
 
+    if (strcmp(argv[0], "diag-snmp") == 0 || strcmp(argv[0], "diag-netstat") == 0 ||
+        strcmp(argv[0], "diag-softnet") == 0 || strcmp(argv[0], "diag-xdp") == 0) {
+        if (cur_view != TUL_VIEW_DIAGNOSE) {
+            snprintf(out, out_cap,
+                     as_json ? "{\"error\":\"command requires diagnose-view\"}"
+                             : "[DENIED] command requires diagnose-view (enter 'diagnose' or pass --diagnose)");
+            return -1;
+        }
+        if (strcmp(argv[0], "diag-snmp") == 0) {
+            tul_snmp_stats_t s;
+            if (tul_get_snmp_stats(&s) != 0) {
+                snprintf(out, out_cap, "Failed to read /proc/net/snmp");
+                return -1;
+            }
+            if (as_json) {
+                snprintf(out, out_cap,
+                         "{\"ip\":{\"in_receives\":%llu,\"in_hdr_errors\":%llu,\"in_addr_errors\":%llu,"
+                         "\"in_discards\":%llu,\"out_discards\":%llu,\"out_no_routes\":%llu},"
+                         "\"icmp\":{\"in_msgs\":%llu,\"in_errors\":%llu,\"out_msgs\":%llu},"
+                         "\"tcp\":{\"curr_estab\":%llu,\"in_segs\":%llu,\"out_segs\":%llu,"
+                         "\"retrans_segs\":%llu,\"in_errs\":%llu,\"out_rsts\":%llu,\"attempt_fails\":%llu},"
+                         "\"udp\":{\"in_datagrams\":%llu,\"no_ports\":%llu,\"in_errors\":%llu,"
+                         "\"rcvbuf_errors\":%llu,\"sndbuf_errors\":%llu}}",
+                         (unsigned long long)s.ip_in_receives, (unsigned long long)s.ip_in_hdr_errors,
+                         (unsigned long long)s.ip_in_addr_errors, (unsigned long long)s.ip_in_discards,
+                         (unsigned long long)s.ip_out_discards, (unsigned long long)s.ip_out_no_routes,
+                         (unsigned long long)s.icmp_in_msgs, (unsigned long long)s.icmp_in_errors,
+                         (unsigned long long)s.icmp_out_msgs,
+                         (unsigned long long)s.tcp_curr_estab, (unsigned long long)s.tcp_in_segs,
+                         (unsigned long long)s.tcp_out_segs, (unsigned long long)s.tcp_retrans_segs,
+                         (unsigned long long)s.tcp_in_errs, (unsigned long long)s.tcp_out_rsts,
+                         (unsigned long long)s.tcp_attempt_fails,
+                         (unsigned long long)s.udp_in_datagrams, (unsigned long long)s.udp_no_ports,
+                         (unsigned long long)s.udp_in_errors, (unsigned long long)s.udp_rcvbuf_errors,
+                         (unsigned long long)s.udp_sndbuf_errors);
+            } else {
+                snprintf(out, out_cap,
+                         "IP:   in=%llu hdr_err=%llu addr_err=%llu in_disc=%llu out_disc=%llu no_route=%llu\n"
+                         "ICMP: in=%llu err=%llu out=%llu\n"
+                         "TCP:  estab=%llu in=%llu out=%llu retrans=%llu in_err=%llu out_rst=%llu fail=%llu\n"
+                         "UDP:  in=%llu no_port=%llu in_err=%llu rcvbuf_err=%llu sndbuf_err=%llu",
+                         (unsigned long long)s.ip_in_receives, (unsigned long long)s.ip_in_hdr_errors,
+                         (unsigned long long)s.ip_in_addr_errors, (unsigned long long)s.ip_in_discards,
+                         (unsigned long long)s.ip_out_discards, (unsigned long long)s.ip_out_no_routes,
+                         (unsigned long long)s.icmp_in_msgs, (unsigned long long)s.icmp_in_errors,
+                         (unsigned long long)s.icmp_out_msgs,
+                         (unsigned long long)s.tcp_curr_estab, (unsigned long long)s.tcp_in_segs,
+                         (unsigned long long)s.tcp_out_segs, (unsigned long long)s.tcp_retrans_segs,
+                         (unsigned long long)s.tcp_in_errs, (unsigned long long)s.tcp_out_rsts,
+                         (unsigned long long)s.tcp_attempt_fails,
+                         (unsigned long long)s.udp_in_datagrams, (unsigned long long)s.udp_no_ports,
+                         (unsigned long long)s.udp_in_errors, (unsigned long long)s.udp_rcvbuf_errors,
+                         (unsigned long long)s.udp_sndbuf_errors);
+            }
+            return 0;
+        }
+        if (strcmp(argv[0], "diag-netstat") == 0) {
+            tul_netstat_ext_t n;
+            if (tul_get_netstat_ext(&n) != 0) {
+                snprintf(out, out_cap, "Failed to read /proc/net/netstat");
+                return -1;
+            }
+            if (as_json) {
+                snprintf(out, out_cap,
+                         "{\"tcp_ext\":{\"syncookies_sent\":%llu,\"syncookies_recv\":%llu,"
+                         "\"syncookies_failed\":%llu,\"listen_overflows\":%llu,\"listen_drops\":%llu,"
+                         "\"tcp_timeouts\":%llu,\"retrans_fail\":%llu,\"syn_retrans\":%llu,"
+                         "\"abort_on_timeout\":%llu,\"backlog_drop\":%llu},"
+                         "\"ip_ext\":{\"in_no_routes\":%llu,\"in_truncated\":%llu,"
+                         "\"in_csum_errors\":%llu,\"in_octets\":%llu,\"out_octets\":%llu}}",
+                         (unsigned long long)n.syncookies_sent, (unsigned long long)n.syncookies_recv,
+                         (unsigned long long)n.syncookies_failed, (unsigned long long)n.listen_overflows,
+                         (unsigned long long)n.listen_drops, (unsigned long long)n.tcp_timeouts,
+                         (unsigned long long)n.tcp_retrans_fail, (unsigned long long)n.tcp_syn_retrans,
+                         (unsigned long long)n.tcp_abort_on_timeout, (unsigned long long)n.tcp_backlog_drop,
+                         (unsigned long long)n.ip_in_no_routes, (unsigned long long)n.ip_in_truncated_pkts,
+                         (unsigned long long)n.ip_in_csum_errors, (unsigned long long)n.ip_in_octets,
+                         (unsigned long long)n.ip_out_octets);
+            } else {
+                snprintf(out, out_cap,
+                         "TcpExt: syncookies(s=%llu r=%llu f=%llu) listen(ovf=%llu drop=%llu)\n"
+                         "        timeouts=%llu syn_retrans=%llu retrans_fail=%llu abort_tmo=%llu backlog_drop=%llu\n"
+                         "IpExt:  in_no_routes=%llu trunc=%llu csum_err=%llu in_oct=%llu out_oct=%llu",
+                         (unsigned long long)n.syncookies_sent, (unsigned long long)n.syncookies_recv,
+                         (unsigned long long)n.syncookies_failed, (unsigned long long)n.listen_overflows,
+                         (unsigned long long)n.listen_drops, (unsigned long long)n.tcp_timeouts,
+                         (unsigned long long)n.tcp_syn_retrans, (unsigned long long)n.tcp_retrans_fail,
+                         (unsigned long long)n.tcp_abort_on_timeout, (unsigned long long)n.tcp_backlog_drop,
+                         (unsigned long long)n.ip_in_no_routes, (unsigned long long)n.ip_in_truncated_pkts,
+                         (unsigned long long)n.ip_in_csum_errors, (unsigned long long)n.ip_in_octets,
+                         (unsigned long long)n.ip_out_octets);
+            }
+            return 0;
+        }
+        if (strcmp(argv[0], "diag-softnet") == 0) {
+            tul_softnet_cpu_t cpus[TUL_MAX_CPUS];
+            int cnt = 0;
+            if (tul_get_softnet_stats(cpus, TUL_MAX_CPUS, &cnt) != 0) {
+                snprintf(out, out_cap, "Failed to read /proc/net/softnet_stat");
+                return -1;
+            }
+            size_t pos = 0;
+            if (as_json) {
+                pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"cpus\":[");
+                for (int i = 0; i < cnt && pos + 160U < out_cap; ++i) {
+                    pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                            "%s{\"cpu\":%d,\"processed\":%llu,\"dropped\":%llu,"
+                                            "\"time_squeeze\":%llu,\"cpu_collision\":%llu,\"received_rps\":%llu}",
+                                            i ? "," : "", cpus[i].cpu_id,
+                                            (unsigned long long)cpus[i].processed,
+                                            (unsigned long long)cpus[i].dropped,
+                                            (unsigned long long)cpus[i].time_squeeze,
+                                            (unsigned long long)cpus[i].cpu_collision,
+                                            (unsigned long long)cpus[i].received_rps);
+                }
+                snprintf(out + pos, out_cap - pos, "]}");
+            } else {
+                pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                        "CPU   PROCESSED    DROPPED  TIME_SQUEEZE  COLLISION  RPS\n");
+                for (int i = 0; i < cnt && pos + 96U < out_cap; ++i) {
+                    pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                            "%3d %11llu %10llu %13llu %10llu %6llu\n",
+                                            cpus[i].cpu_id,
+                                            (unsigned long long)cpus[i].processed,
+                                            (unsigned long long)cpus[i].dropped,
+                                            (unsigned long long)cpus[i].time_squeeze,
+                                            (unsigned long long)cpus[i].cpu_collision,
+                                            (unsigned long long)cpus[i].received_rps);
+                }
+            }
+            return 0;
+        }
+        /* diag-xdp [iface] */
+        tul_xdp_status_t list[TUL_MAX_IFACES];
+        int cnt = 0;
+        if (argc >= 2) {
+            if (tul_get_xdp_status(argv[1], &list[0]) != 0) {
+                snprintf(out, out_cap, "Interface not found: %s", argv[1]);
+                return -1;
+            }
+            cnt = 1;
+        } else if (tul_get_xdp_all(list, TUL_MAX_IFACES, &cnt) != 0) {
+            snprintf(out, out_cap, "Netlink RTM_GETLINK query failed");
+            return -1;
+        }
+        size_t pos = 0;
+        if (as_json) {
+            pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"xdp\":[");
+            for (int i = 0; i < cnt && pos + 256U < out_cap; ++i) {
+                pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                        "%s{\"iface\":\"%s\",\"ifindex\":%d,\"up\":%s,"
+                                        "\"xdp_mode\":\"%s\",\"prog_id\":%u,\"prog_name\":\"%s\","
+                                        "\"bpf_info_ok\":%s,\"bpf_run_cnt\":%llu,\"bpf_run_time_ns\":%llu,"
+                                        "\"rx_packets\":%llu,\"rx_errors\":%llu,\"rx_dropped\":%llu}",
+                                        i ? "," : "", list[i].ifname, list[i].ifindex,
+                                        list[i].up ? "true" : "false",
+                                        list[i].xdp_mode, (unsigned)list[i].prog_id,
+                                        list[i].prog_name, list[i].bpf_info_ok ? "true" : "false",
+                                        (unsigned long long)list[i].bpf_run_cnt,
+                                        (unsigned long long)list[i].bpf_run_time_ns,
+                                        (unsigned long long)list[i].rx_packets,
+                                        (unsigned long long)list[i].rx_errors,
+                                        (unsigned long long)list[i].rx_dropped);
+            }
+            snprintf(out + pos, out_cap - pos, "]}");
+        } else {
+            pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                    "IFACE           STATE  XDP_MODE     PROG_ID  RX_PKTS      RX_DROP    RX_ERR\n");
+            for (int i = 0; i < cnt && pos + 128U < out_cap; ++i) {
+                pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                        "%-15s %-6s %-12s %-8u %-12llu %-10llu %llu\n",
+                                        list[i].ifname, list[i].up ? "UP" : "DOWN",
+                                        list[i].xdp_mode, (unsigned)list[i].prog_id,
+                                        (unsigned long long)list[i].rx_packets,
+                                        (unsigned long long)list[i].rx_dropped,
+                                        (unsigned long long)list[i].rx_errors);
+            }
+        }
+        return 0;
+    }
+
     snprintf(out, out_cap, "Unknown command: %s", argv[0]);
     return -1;
+}
+
+int tul_format_watch_frame(const tul_iface_t *prev_if, int prev_n,
+                           const tul_iface_t *curr_if, int curr_n,
+                           double elapsed_s, int sock_estab, int sock_listen,
+                           int sock_tw, int sock_cw,
+                           const char *rtt_target, double rtt_ms, int rtt_ok,
+                           uint64_t retrans_delta, uint64_t softnet_drop_delta,
+                           char *out, size_t out_cap)
+{
+    if (!curr_if || curr_n < 0 || !out || out_cap < 256U) {
+        return -1;
+    }
+    double dt = (elapsed_s > 0.05) ? elapsed_s : 1.0;
+    size_t pos = 0;
+    pos += (size_t)snprintf(out + pos, out_cap - pos,
+                            "SOCKETS: ESTAB=%d LISTEN=%d TIME_WAIT=%d CLOSE_WAIT=%d | "
+                            "dTCP_RETRANS=%llu dSOFTNET_DROP=%llu\n",
+                            sock_estab, sock_listen, sock_tw, sock_cw,
+                            (unsigned long long)retrans_delta,
+                            (unsigned long long)softnet_drop_delta);
+    if (rtt_target && rtt_target[0] != '\0') {
+        if (rtt_ok) {
+            pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                    "RTT(%s): %.2f ms\n", rtt_target, rtt_ms);
+        } else {
+            pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                    "RTT(%s): unreachable/timeout\n", rtt_target);
+        }
+    }
+    pos += (size_t)snprintf(out + pos, out_cap - pos,
+                            "\nIFACE           STATE   RX_PPS    TX_PPS     RX_KB/s    TX_KB/s  dRX_DROP  dRX_ERR\n");
+    for (int i = 0; i < curr_n && pos + 128U < out_cap; ++i) {
+        const tul_iface_t *p = NULL;
+        for (int j = 0; prev_if && j < prev_n; ++j) {
+            if (strcmp(prev_if[j].name, curr_if[i].name) == 0) {
+                p = &prev_if[j];
+                break;
+            }
+        }
+        uint64_t drp = (p && curr_if[i].rx_packets >= p->rx_packets) ? (curr_if[i].rx_packets - p->rx_packets) : 0ULL;
+        uint64_t dtp = (p && curr_if[i].tx_packets >= p->tx_packets) ? (curr_if[i].tx_packets - p->tx_packets) : 0ULL;
+        uint64_t drb = (p && curr_if[i].rx_bytes >= p->rx_bytes) ? (curr_if[i].rx_bytes - p->rx_bytes) : 0ULL;
+        uint64_t dtb = (p && curr_if[i].tx_bytes >= p->tx_bytes) ? (curr_if[i].tx_bytes - p->tx_bytes) : 0ULL;
+        uint64_t ddr = (p && curr_if[i].rx_dropped >= p->rx_dropped) ? (curr_if[i].rx_dropped - p->rx_dropped) : 0ULL;
+        uint64_t der = (p && curr_if[i].rx_errors >= p->rx_errors) ? (curr_if[i].rx_errors - p->rx_errors) : 0ULL;
+
+        pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                "%-15s %-6s %7.1f   %7.1f   %8.2f   %8.2f  %8llu  %7llu\n",
+                                curr_if[i].name, curr_if[i].up ? "UP" : "DOWN",
+                                (double)drp / dt, (double)dtp / dt,
+                                ((double)drb / 1024.0) / dt, ((double)dtb / 1024.0) / dt,
+                                (unsigned long long)ddr, (unsigned long long)der);
+    }
+    return 0;
+}
+
+static uint64_t sum_softnet_drops(void)
+{
+    tul_softnet_cpu_t cpus[TUL_MAX_CPUS];
+    int n = 0;
+    if (tul_get_softnet_stats(cpus, TUL_MAX_CPUS, &n) != 0) {
+        return 0ULL;
+    }
+    uint64_t tot = 0ULL;
+    for (int i = 0; i < n; ++i) {
+        tot += cpus[i].dropped;
+    }
+    return tot;
+}
+
+int tul_run_watch(int interval_ms, const char *rtt_target)
+{
+    if (interval_ms < 200) {
+        interval_ms = 200;
+    }
+    if (interval_ms > 10000) {
+        interval_ms = 10000;
+    }
+    if (tul_term_enter_raw() != 0) {
+        fprintf(stderr, "tul-netshell: watch mode requires a TTY\n");
+        return 1;
+    }
+
+    tul_iface_t prev_if[TUL_MAX_IFACES], curr_if[TUL_MAX_IFACES];
+    int prev_n = 0, curr_n = 0;
+    (void)tul_get_ifaces(prev_if, TUL_MAX_IFACES, &prev_n);
+    tul_snmp_stats_t snmp_prev, snmp_curr;
+    memset(&snmp_prev, 0, sizeof(snmp_prev));
+    (void)tul_get_snmp_stats(&snmp_prev);
+    uint64_t prev_sn_drop = sum_softnet_drops();
+    double prev_t = mono_now_s();
+
+    char frame[8192];
+    for (;;) {
+        double now_t = mono_now_s();
+        double dt = now_t - prev_t;
+        (void)tul_get_ifaces(curr_if, TUL_MAX_IFACES, &curr_n);
+
+        tul_socket_t sk[TUL_MAX_SOCKETS];
+        int sk_n = 0, est = 0, lst = 0, tw = 0, cw = 0;
+        if (tul_get_sockets(sk, TUL_MAX_SOCKETS, &sk_n) == 0) {
+            for (int i = 0; i < sk_n; ++i) {
+                if (strcmp(sk[i].state, "ESTABLISHED") == 0) est++;
+                else if (strcmp(sk[i].state, "LISTEN") == 0) lst++;
+                else if (strcmp(sk[i].state, "TIME_WAIT") == 0) tw++;
+                else if (strcmp(sk[i].state, "CLOSE_WAIT") == 0) cw++;
+            }
+        }
+
+        double rtt_ms = 0.0;
+        int rtt_ok = 0;
+        if (rtt_target && rtt_target[0] != '\0') {
+            rtt_ok = (tul_probe_port(rtt_target, 443, 300, &rtt_ms) == 0);
+            if (!rtt_ok) {
+                rtt_ok = (tul_probe_port(rtt_target, 80, 300, &rtt_ms) == 0);
+            }
+        }
+
+        memset(&snmp_curr, 0, sizeof(snmp_curr));
+        (void)tul_get_snmp_stats(&snmp_curr);
+        uint64_t curr_sn_drop = sum_softnet_drops();
+        uint64_t d_retx = (snmp_curr.tcp_retrans_segs >= snmp_prev.tcp_retrans_segs)
+                              ? (snmp_curr.tcp_retrans_segs - snmp_prev.tcp_retrans_segs) : 0ULL;
+        uint64_t d_sndr = (curr_sn_drop >= prev_sn_drop) ? (curr_sn_drop - prev_sn_drop) : 0ULL;
+
+        tul_format_watch_frame(prev_if, prev_n, curr_if, curr_n, dt,
+                               est, lst, tw, cw, rtt_target, rtt_ms, rtt_ok,
+                               d_retx, d_sndr, frame, sizeof(frame));
+
+        printf("\033[2J\033[H=== tul-netshell WATCH (%d ms) | +/- interval | r refresh | q quit ===\n\n%s",
+               interval_ms, frame);
+        fflush(stdout);
+
+        memcpy(prev_if, curr_if, sizeof(prev_if));
+        prev_n = curr_n;
+        snmp_prev = snmp_curr;
+        prev_sn_drop = curr_sn_drop;
+        prev_t = now_t;
+
+        int k = tul_term_read_key_timeout(interval_ms);
+        if (k < 0 || k == 3 || k == 'q' || k == 'Q') {
+            break;
+        }
+        if (k == '+' && interval_ms > 200) {
+            interval_ms -= 200;
+        } else if (k == '-' && interval_ms < 10000) {
+            interval_ms += 200;
+        }
+    }
+
+    tul_term_leave_raw();
+    return 0;
 }
 
 int tul_run_tui(void)
@@ -351,16 +733,26 @@ int tul_run_tui(void)
         return 0;
     }
 
-    static const char *tabs[8] = {
-        "summary", "ifaces", "routes", "sockets", "arp", "nat", "path 1.1.1.1", "scan 127.0.0.1 22,80,443"
+    static const char *user_tabs[6] = {
+        "summary", "ifaces", "routes", "sockets", "arp", "path 1.1.1.1"
     };
+    static const char *diag_tabs[4] = {
+        "diag-snmp", "diag-netstat", "diag-softnet", "diag-xdp"
+    };
+    tul_view_t view = TUL_VIEW_USER;
     int cur = 0;
     char out[8192];
 
     for (;;) {
-        printf("\033[2J\033[H=== tul-netshell (C99 Read-Only) | Tab %d/8: %s | 1-8/Tab/r/q ===\n\n",
-               cur + 1, tabs[cur]);
-        if (tul_exec_command(tabs[cur], out, sizeof(out), 0) == 0) {
+        int ntabs = (view == TUL_VIEW_DIAGNOSE) ? 4 : 6;
+        if (cur >= ntabs) {
+            cur = 0;
+        }
+        const char *cmd = (view == TUL_VIEW_DIAGNOSE) ? diag_tabs[cur] : user_tabs[cur];
+        const char *prompt = (view == TUL_VIEW_DIAGNOSE) ? "<tul-diag>" : "<tul>";
+        printf("\033[2J\033[H=== %s (%d/%d: %s) | 1-%d/Tab | d toggle-diag | w watch | q quit ===\n\n",
+               prompt, cur + 1, ntabs, cmd, ntabs);
+        if (tul_exec_command_view(cmd, &view, out, sizeof(out), 0) == 0) {
             printf("%s\n", out);
         } else {
             printf("[INFO] %s\n", out);
@@ -371,9 +763,18 @@ int tul_run_tui(void)
         if (k < 0 || k == 3 || k == 'q') {
             break;
         }
-        if (k == '\t') {
-            cur = (cur + 1) % 8;
-        } else if (k >= '1' && k <= '8') {
+        if (k == 'd') {
+            view = (view == TUL_VIEW_DIAGNOSE) ? TUL_VIEW_USER : TUL_VIEW_DIAGNOSE;
+            cur = 0;
+        } else if (k == 'w') {
+            tul_term_leave_raw();
+            (void)tul_run_watch(1000, "1.1.1.1");
+            if (tul_term_enter_raw() != 0) {
+                break;
+            }
+        } else if (k == '\t') {
+            cur = (cur + 1) % ntabs;
+        } else if (k >= '1' && k <= ('0' + ntabs)) {
             cur = k - '1';
         }
     }

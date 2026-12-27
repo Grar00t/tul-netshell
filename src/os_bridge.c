@@ -2,7 +2,10 @@
 #include "tul_util.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <ifaddrs.h>
+#include <linux/bpf.h>
+#include <linux/if_link.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -12,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -81,17 +85,25 @@ int tul_get_ifaces(tul_iface_t *out, int max_count, int *out_count)
             while (*ifn == ' ') {
                 ifn++;
             }
-            uint64_t rx = 0, tx = 0;
             unsigned long long rxb = 0, rp = 0, re = 0, rd = 0, rf = 0, rfr = 0, rc = 0, rm = 0;
-            unsigned long long txb = 0;
-            if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
-                       &rxb, &rp, &re, &rd, &rf, &rfr, &rc, &rm, &txb) >= 9) {
-                rx = (uint64_t)rxb;
-                tx = (uint64_t)txb;
+            unsigned long long txb = 0, tp = 0, te = 0, td = 0;
+            int got = sscanf(colon + 1,
+                             "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                             &rxb, &rp, &re, &rd, &rf, &rfr, &rc, &rm,
+                             &txb, &tp, &te, &td);
+            if (got >= 9) {
                 for (int i = 0; i < *out_count; ++i) {
                     if (strcmp(out[i].name, ifn) == 0) {
-                        out[i].rx_bytes = rx;
-                        out[i].tx_bytes = tx;
+                        out[i].rx_bytes = (uint64_t)rxb;
+                        out[i].rx_packets = (uint64_t)rp;
+                        out[i].rx_errors = (uint64_t)re;
+                        out[i].rx_dropped = (uint64_t)rd;
+                        out[i].tx_bytes = (uint64_t)txb;
+                        if (got >= 12) {
+                            out[i].tx_packets = (uint64_t)tp;
+                            out[i].tx_errors = (uint64_t)te;
+                            out[i].tx_dropped = (uint64_t)td;
+                        }
                         break;
                     }
                 }
@@ -401,5 +413,426 @@ int tul_route_lookup_v4(const char *dst_ip, tul_route_hop_t *out)
              strcmp(routes[best_idx].gateway, "0.0.0.0") == 0 ? "direct" : routes[best_idx].gateway);
     snprintf(out->pref_src, sizeof(out->pref_src), "0.0.0.0");
     return 0;
+}
+
+/* ---- /proc/net/{snmp,netstat,softnet_stat} paired key-value parsers ---- */
+
+static int read_proc_file(const char *path, char *buf, size_t cap)
+{
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        return -1;
+    }
+    size_t n = fread(buf, 1, cap - 1U, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    return (n > 0U) ? 0 : -1;
+}
+
+typedef void (*kv_sink_fn)(const char *section, const char *key, uint64_t val, void *ctx);
+
+static int parse_paired_proc_table(const char *buf, kv_sink_fn sink, void *ctx)
+{
+    if (!buf || !sink) {
+        return -1;
+    }
+    int pairs_found = 0;
+    const char *p = buf;
+    while (*p != '\0') {
+        const char *nl1 = strchr(p, '\n');
+        size_t len1 = nl1 ? (size_t)(nl1 - p) : strlen(p);
+        const char *p2 = nl1 ? (nl1 + 1) : (p + len1);
+        if (*p2 == '\0') {
+            break;
+        }
+        const char *nl2 = strchr(p2, '\n');
+        size_t len2 = nl2 ? (size_t)(nl2 - p2) : strlen(p2);
+
+        const char *c1 = memchr(p, ':', len1);
+        const char *c2 = memchr(p2, ':', len2);
+        if (c1 && c2) {
+            size_t sl1 = (size_t)(c1 - p);
+            size_t sl2 = (size_t)(c2 - p2);
+            if (sl1 > 0U && sl1 == sl2 && sl1 < 31U && memcmp(p, p2, sl1) == 0) {
+                char sec[32];
+                memcpy(sec, p, sl1);
+                sec[sl1] = '\0';
+
+                size_t kl = len1 - sl1 - 1U;
+                size_t vl = len2 - sl2 - 1U;
+                char *kbuf = (char *)malloc(kl + 1U);
+                char *vbuf = (char *)malloc(vl + 1U);
+                if (!kbuf || !vbuf) {
+                    free(kbuf);
+                    free(vbuf);
+                    return -1;
+                }
+                memcpy(kbuf, c1 + 1, kl);
+                kbuf[kl] = '\0';
+                memcpy(vbuf, c2 + 1, vl);
+                vbuf[vl] = '\0';
+
+                char *sk = NULL, *sv = NULL;
+                char *kt = strtok_r(kbuf, " \t\r", &sk);
+                char *vt = strtok_r(vbuf, " \t\r", &sv);
+                while (kt && vt) {
+                    char *endp = NULL;
+                    long long parsed = strtoll(vt, &endp, 10);
+                    if (endp != vt) {
+                        uint64_t uval = (parsed < 0) ? 0ULL : (uint64_t)parsed;
+                        sink(sec, kt, uval, ctx);
+                    }
+                    kt = strtok_r(NULL, " \t\r", &sk);
+                    vt = strtok_r(NULL, " \t\r", &sv);
+                }
+                free(kbuf);
+                free(vbuf);
+                pairs_found++;
+            }
+        }
+        p = nl2 ? (nl2 + 1) : (p2 + len2);
+    }
+    return (pairs_found > 0) ? 0 : -1;
+}
+
+static void snmp_sink(const char *sec, const char *key, uint64_t val, void *ctx)
+{
+    tul_snmp_stats_t *s = (tul_snmp_stats_t *)ctx;
+    if (strcmp(sec, "Ip") == 0) {
+        if (strcmp(key, "InReceives") == 0) s->ip_in_receives = val;
+        else if (strcmp(key, "InHdrErrors") == 0) s->ip_in_hdr_errors = val;
+        else if (strcmp(key, "InAddrErrors") == 0) s->ip_in_addr_errors = val;
+        else if (strcmp(key, "ForwDatagrams") == 0) s->ip_forw_datagrams = val;
+        else if (strcmp(key, "InDiscards") == 0) s->ip_in_discards = val;
+        else if (strcmp(key, "OutDiscards") == 0) s->ip_out_discards = val;
+        else if (strcmp(key, "OutNoRoutes") == 0) s->ip_out_no_routes = val;
+    } else if (strcmp(sec, "Icmp") == 0) {
+        if (strcmp(key, "InMsgs") == 0) s->icmp_in_msgs = val;
+        else if (strcmp(key, "InErrors") == 0) s->icmp_in_errors = val;
+        else if (strcmp(key, "OutMsgs") == 0) s->icmp_out_msgs = val;
+    } else if (strcmp(sec, "Tcp") == 0) {
+        if (strcmp(key, "ActiveOpens") == 0) s->tcp_active_opens = val;
+        else if (strcmp(key, "PassiveOpens") == 0) s->tcp_passive_opens = val;
+        else if (strcmp(key, "AttemptFails") == 0) s->tcp_attempt_fails = val;
+        else if (strcmp(key, "EstabResets") == 0) s->tcp_estab_resets = val;
+        else if (strcmp(key, "CurrEstab") == 0) s->tcp_curr_estab = val;
+        else if (strcmp(key, "InSegs") == 0) s->tcp_in_segs = val;
+        else if (strcmp(key, "OutSegs") == 0) s->tcp_out_segs = val;
+        else if (strcmp(key, "RetransSegs") == 0) s->tcp_retrans_segs = val;
+        else if (strcmp(key, "InErrs") == 0) s->tcp_in_errs = val;
+        else if (strcmp(key, "OutRsts") == 0) s->tcp_out_rsts = val;
+    } else if (strcmp(sec, "Udp") == 0) {
+        if (strcmp(key, "InDatagrams") == 0) s->udp_in_datagrams = val;
+        else if (strcmp(key, "NoPorts") == 0) s->udp_no_ports = val;
+        else if (strcmp(key, "InErrors") == 0) s->udp_in_errors = val;
+        else if (strcmp(key, "OutDatagrams") == 0) s->udp_out_datagrams = val;
+        else if (strcmp(key, "RcvbufErrors") == 0) s->udp_rcvbuf_errors = val;
+        else if (strcmp(key, "SndbufErrors") == 0) s->udp_sndbuf_errors = val;
+    }
+}
+
+int tul_parse_snmp_buf(const char *buf, tul_snmp_stats_t *out)
+{
+    if (!buf || !out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    return parse_paired_proc_table(buf, snmp_sink, out);
+}
+
+int tul_get_snmp_stats(tul_snmp_stats_t *out)
+{
+    char *buf = (char *)malloc(32768U);
+    if (!buf) {
+        return -1;
+    }
+    int rc = read_proc_file("/proc/net/snmp", buf, 32768U);
+    if (rc == 0) {
+        rc = tul_parse_snmp_buf(buf, out);
+    }
+    free(buf);
+    return rc;
+}
+
+static void netstat_sink(const char *sec, const char *key, uint64_t val, void *ctx)
+{
+    tul_netstat_ext_t *n = (tul_netstat_ext_t *)ctx;
+    if (strcmp(sec, "TcpExt") == 0) {
+        if (strcmp(key, "SyncookiesSent") == 0) n->syncookies_sent = val;
+        else if (strcmp(key, "SyncookiesRecv") == 0) n->syncookies_recv = val;
+        else if (strcmp(key, "SyncookiesFailed") == 0) n->syncookies_failed = val;
+        else if (strcmp(key, "ListenOverflows") == 0) n->listen_overflows = val;
+        else if (strcmp(key, "ListenDrops") == 0) n->listen_drops = val;
+        else if (strcmp(key, "TCPTimeouts") == 0) n->tcp_timeouts = val;
+        else if (strcmp(key, "TCPRetransFail") == 0) n->tcp_retrans_fail = val;
+        else if (strcmp(key, "TCPSynRetrans") == 0) n->tcp_syn_retrans = val;
+        else if (strcmp(key, "TCPAbortOnTimeout") == 0) n->tcp_abort_on_timeout = val;
+        else if (strcmp(key, "TCPBacklogDrop") == 0) n->tcp_backlog_drop = val;
+    } else if (strcmp(sec, "IpExt") == 0) {
+        if (strcmp(key, "InNoRoutes") == 0) n->ip_in_no_routes = val;
+        else if (strcmp(key, "InTruncatedPkts") == 0) n->ip_in_truncated_pkts = val;
+        else if (strcmp(key, "InCsumErrors") == 0) n->ip_in_csum_errors = val;
+        else if (strcmp(key, "InOctets") == 0) n->ip_in_octets = val;
+        else if (strcmp(key, "OutOctets") == 0) n->ip_out_octets = val;
+    }
+}
+
+int tul_parse_netstat_buf(const char *buf, tul_netstat_ext_t *out)
+{
+    if (!buf || !out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    return parse_paired_proc_table(buf, netstat_sink, out);
+}
+
+int tul_get_netstat_ext(tul_netstat_ext_t *out)
+{
+    char *buf = (char *)malloc(65536U);
+    if (!buf) {
+        return -1;
+    }
+    int rc = read_proc_file("/proc/net/netstat", buf, 65536U);
+    if (rc == 0) {
+        rc = tul_parse_netstat_buf(buf, out);
+    }
+    free(buf);
+    return rc;
+}
+
+int tul_parse_softnet_buf(const char *buf, tul_softnet_cpu_t *out, int max_cpus, int *out_count)
+{
+    if (!buf || !out || max_cpus <= 0 || !out_count) {
+        return -1;
+    }
+    *out_count = 0;
+    const char *p = buf;
+    int cpu = 0;
+    while (*p != '\0' && *out_count < max_cpus) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 0U && len < 512U) {
+            char line[512];
+            memcpy(line, p, len);
+            line[len] = '\0';
+            unsigned long long c0 = 0, c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0;
+            unsigned long long c6 = 0, c7 = 0, c8 = 0, c9 = 0, c10 = 0;
+            int got = sscanf(line,
+                             "%llx %llx %llx %llx %llx %llx %llx %llx %llx %llx %llx",
+                             &c0, &c1, &c2, &c3, &c4, &c5, &c6, &c7, &c8, &c9, &c10);
+            if (got >= 3) {
+                tul_softnet_cpu_t *st = &out[(*out_count)++];
+                memset(st, 0, sizeof(*st));
+                st->cpu_id = cpu;
+                st->processed = (uint64_t)c0;
+                st->dropped = (uint64_t)c1;
+                st->time_squeeze = (uint64_t)c2;
+                st->cpu_collision = (got >= 9) ? (uint64_t)c8 : 0ULL;
+                st->received_rps = (got >= 10) ? (uint64_t)c9 : 0ULL;
+                st->flow_limit_count = (got >= 11) ? (uint64_t)c10 : 0ULL;
+                cpu++;
+            }
+        }
+        if (!nl) {
+            break;
+        }
+        p = nl + 1;
+    }
+    return (*out_count > 0) ? 0 : -1;
+}
+
+int tul_get_softnet_stats(tul_softnet_cpu_t *out, int max_cpus, int *out_count)
+{
+    char *buf = (char *)malloc(32768U);
+    if (!buf) {
+        return -1;
+    }
+    int rc = read_proc_file("/proc/net/softnet_stat", buf, 32768U);
+    if (rc == 0) {
+        rc = tul_parse_softnet_buf(buf, out, max_cpus, out_count);
+    }
+    free(buf);
+    return rc;
+}
+
+/* ---- Pure Netlink RTM_GETLINK (IFLA_XDP + IFLA_STATS64) & bpf() telemetry ---- */
+
+static const char *xdp_mode_str(uint8_t mode)
+{
+    switch (mode) {
+    case XDP_ATTACHED_NONE:  return "none";
+    case XDP_ATTACHED_DRV:   return "native-drv";
+    case XDP_ATTACHED_SKB:   return "generic-skb";
+    case XDP_ATTACHED_HW:    return "hw-offload";
+    case XDP_ATTACHED_MULTI: return "multi";
+    default:                 return "unknown";
+    }
+}
+
+static void probe_bpf_prog_info(tul_xdp_status_t *st)
+{
+    if (!st || st->prog_id == 0U) {
+        return;
+    }
+    union bpf_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.prog_id = st->prog_id;
+    long fd = syscall(__NR_bpf, BPF_PROG_GET_FD_BY_ID, &attr, sizeof(attr));
+    if (fd < 0) {
+        st->bpf_info_ok = 0;
+        return;
+    }
+
+    struct bpf_prog_info info;
+    memset(&info, 0, sizeof(info));
+    memset(&attr, 0, sizeof(attr));
+    attr.info.bpf_fd = (uint32_t)fd;
+    attr.info.info_len = (uint32_t)sizeof(info);
+    attr.info.info = (uint64_t)(uintptr_t)&info;
+    if (syscall(__NR_bpf, BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr)) == 0) {
+        st->bpf_info_ok = 1;
+        snprintf(st->prog_name, sizeof(st->prog_name), "%.15s", info.name);
+        st->bpf_run_cnt = (uint64_t)info.run_cnt;
+        st->bpf_run_time_ns = (uint64_t)info.run_time_ns;
+    }
+    close((int)fd);
+}
+
+static void parse_xdp_nested(const struct rtattr *xdp_rta, tul_xdp_status_t *st)
+{
+    int rem = (int)RTA_PAYLOAD(xdp_rta);
+    const struct rtattr *sub = (const struct rtattr *)RTA_DATA(xdp_rta);
+    for (; RTA_OK(sub, rem); sub = RTA_NEXT(sub, rem)) {
+        if (sub->rta_type == IFLA_XDP_ATTACHED && RTA_PAYLOAD(sub) >= 1U) {
+            uint8_t mode = 0;
+            memcpy(&mode, RTA_DATA(sub), 1U);
+            st->xdp_attached = mode;
+            snprintf(st->xdp_mode, sizeof(st->xdp_mode), "%s", xdp_mode_str(mode));
+        } else if ((sub->rta_type == IFLA_XDP_PROG_ID ||
+                    sub->rta_type == IFLA_XDP_DRV_PROG_ID ||
+                    sub->rta_type == IFLA_XDP_SKB_PROG_ID ||
+                    sub->rta_type == IFLA_XDP_HW_PROG_ID) &&
+                   RTA_PAYLOAD(sub) >= sizeof(uint32_t)) {
+            uint32_t pid = 0;
+            memcpy(&pid, RTA_DATA(sub), sizeof(uint32_t));
+            if (pid != 0U && st->prog_id == 0U) {
+                st->prog_id = pid;
+            }
+        }
+    }
+}
+
+int tul_get_xdp_all(tul_xdp_status_t *out, int max_count, int *out_count)
+{
+    if (!out || max_count <= 0 || !out_count) {
+        return -1;
+    }
+    *out_count = 0;
+
+    int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    if (fd < 0) {
+        return -1;
+    }
+
+    struct {
+        struct nlmsghdr nlh;
+        struct ifinfomsg ifi;
+    } req;
+    memset(&req, 0, sizeof(req));
+    req.nlh.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
+    req.nlh.nlmsg_type = RTM_GETLINK;
+    req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.nlh.nlmsg_seq = 2U;
+    req.ifi.ifi_family = AF_UNSPEC;
+
+    struct sockaddr_nl sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nl_family = AF_NETLINK;
+
+    if (sendto(fd, &req, req.nlh.nlmsg_len, 0, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    uint8_t *buf = (uint8_t *)malloc(32768U);
+    if (!buf) {
+        close(fd);
+        return -1;
+    }
+
+    int done = 0;
+    while (!done) {
+        ssize_t n = recv(fd, buf, 32768U, 0);
+        if (n <= 0) {
+            break;
+        }
+        for (struct nlmsghdr *nlh = (struct nlmsghdr *)buf;
+             NLMSG_OK(nlh, (unsigned int)n);
+             nlh = NLMSG_NEXT(nlh, n)) {
+            if (nlh->nlmsg_type == NLMSG_DONE) {
+                done = 1;
+                break;
+            }
+            if (nlh->nlmsg_type == NLMSG_ERROR) {
+                done = 1;
+                break;
+            }
+            if (nlh->nlmsg_type != RTM_NEWLINK || *out_count >= max_count) {
+                continue;
+            }
+            struct ifinfomsg *ifi = (struct ifinfomsg *)NLMSG_DATA(nlh);
+            int attrlen = (int)nlh->nlmsg_len - (int)NLMSG_LENGTH(sizeof(struct ifinfomsg));
+            tul_xdp_status_t *st = &out[(*out_count)++];
+            memset(st, 0, sizeof(*st));
+            st->ifindex = ifi->ifi_index;
+            st->up = (ifi->ifi_flags & IFF_UP) ? 1 : 0;
+            snprintf(st->xdp_mode, sizeof(st->xdp_mode), "none");
+
+            for (struct rtattr *rta = IFLA_RTA(ifi); RTA_OK(rta, attrlen); rta = RTA_NEXT(rta, attrlen)) {
+                if (rta->rta_type == IFLA_IFNAME && RTA_PAYLOAD(rta) > 0U) {
+                    snprintf(st->ifname, sizeof(st->ifname), "%.*s",
+                             (int)(RTA_PAYLOAD(rta) < 31U ? RTA_PAYLOAD(rta) : 31U),
+                             (const char *)RTA_DATA(rta));
+                } else if (rta->rta_type == IFLA_STATS64 &&
+                           RTA_PAYLOAD(rta) >= sizeof(struct rtnl_link_stats64)) {
+                    struct rtnl_link_stats64 s64;
+                    memcpy(&s64, RTA_DATA(rta), sizeof(s64));
+                    st->rx_packets = (uint64_t)s64.rx_packets;
+                    st->rx_errors = (uint64_t)s64.rx_errors;
+                    st->rx_dropped = (uint64_t)s64.rx_dropped;
+                    st->tx_packets = (uint64_t)s64.tx_packets;
+                    st->tx_dropped = (uint64_t)s64.tx_dropped;
+                } else if (rta->rta_type == IFLA_XDP) {
+                    parse_xdp_nested(rta, st);
+                }
+            }
+            if (st->prog_id != 0U) {
+                probe_bpf_prog_info(st);
+            }
+        }
+    }
+
+    free(buf);
+    close(fd);
+    return (*out_count > 0) ? 0 : -1;
+}
+
+int tul_get_xdp_status(const char *ifname, tul_xdp_status_t *out)
+{
+    if (!ifname || ifname[0] == '\0' || !out) {
+        return -1;
+    }
+    tul_xdp_status_t all[TUL_MAX_IFACES];
+    int n = 0;
+    if (tul_get_xdp_all(all, TUL_MAX_IFACES, &n) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (strcmp(all[i].ifname, ifname) == 0) {
+            *out = all[i];
+            return 0;
+        }
+    }
+    return -1;
 }
 
