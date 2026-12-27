@@ -5,10 +5,10 @@
 **A ∼87 KB native C99 binary (no Python, no Node.js, no shell spawning, no embedded HTTP server) uniting direct Linux `/proc` telemetry, LAN/UPnP probing, Cisco IOS-XE RESTCONF, eBPF/XDP prefix filtering, and a 7-tool read-only MCP `stdio` server for your custom local model.**
 
 ![C99: Native Binary](docs/badges/c99.svg)
-![Linux: x86-64](docs/badges/linux.svg)
+![Linux: x86-64](docs/badges/linux-x86-64.svg)
 ![eBPF/XDP: LPM Trie](docs/badges/ebpf-xdp.svg)
-![Cisco IOS-XE: RESTCONF](docs/badges/ios-xe.svg)
-![MCP: 2025-11-25](docs/badges/mcp.svg)
+![Cisco IOS-XE: RESTCONF](docs/badges/cisco-ios-xe-restconf.svg)
+![MCP: 2025-11-25](docs/badges/mcp-2025-11-25.svg)
 ![Mode: Read-Only](docs/badges/read-only.svg)
 ![License: MIT / Dual BSD-GPL](docs/badges/license.svg)
 
