@@ -4,10 +4,15 @@ Copyright (c) 2026 Sulaiman Alshammari (Grar00t)
 Userspace C99 code (src/, tests/, Makefile) is licensed under the MIT License (see LICENSE).
 The eBPF/XDP kernel program (ebpf/tul_xdp_drop.c) is dual-licensed under BSD / GPL.
 
+Runtime / build C library dependencies:
+- libcurl (curl license, MIT/X derivate) — HTTPS GET for RESTCONF, ISE Open API/MnT, TLS cert inspection
+- libssh2 (BSD 3-Clause) — SSH transport for read-only NETCONF/YANG (port 830)
+- Linux kernel headers / libbpf (optional, eBPF/XDP object build)
+
 This project implements standard protocols and specifications:
-- RFC 8040 (RESTCONF Protocol - GET retrieval only, HTTPS/TLS)
+- RFC 6241 / RFC 6242 (NETCONF over SSH, 1.0 EOM and 1.1 chunked framing — read-only RPCs)
+- RFC 8040 (RESTCONF Protocol — GET retrieval only, HTTPS/TLS)
 - RFC 5635 (Remote Triggered Black Hole Filtering with uRPF)
 - RFC 8955 (Dissemination of Flow Specification Rules)
 - FIPS 180-4 (SHA-256 digest generation)
-- Model Context Protocol (MCP) JSON-RPC 2.0 over stdio
-
+- Model Context Protocol (MCP 2025-11-25) JSON-RPC 2.0 over stdio and Streamable HTTP

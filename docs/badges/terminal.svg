@@ -9,7 +9,7 @@
 <rect x="0" y="96" width="256" height="18" fill="#3a3a3a"/>
 <rect x="0" y="348" width="848" height="18" fill="#262626"/>
 <rect x="0" y="384" width="48" height="18" fill="#262626"/>
-<text x="8" y="19" textLength="184" class="w b">TUL-NETSHELL v1.0 [C99]</text>
+<text x="8" y="19" textLength="184" class="w b">TUL-NETSHELL v2.0 [C99]</text>
 <text x="208" y="19" textLength="208" class="g b">READ-ONLY DIAGNOSTIC SHELL</text>
 <text x="424" y="19" textLength="8" class="m b">|</text>
 <text x="440" y="19" textLength="200" class="t b">UTC: 2026-12-27 19:08:36Z</text>

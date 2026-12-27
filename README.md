@@ -1,6 +1,6 @@
 # tul-netshell
 
-Read-only network diagnostics, Netlink path correlation, non-blocking port scanning, offline ACL auditing, Cisco IOS-XE RESTCONF telemetry, and MCP `stdio` server in pure **C99** (~87 KB binary on Linux x86-64).
+Read-only network diagnostics, Linux kernel telemetry (`diagnose-view` + live `watch`), Netlink path/XDP inspection, non-blocking port scanning, offline ACL auditing, Cisco IOS-XE RESTCONF & NETCONF/YANG over SSH (port 830), Cisco ISE Open API/MnT, and MCP (`stdio` + Streamable HTTP) server in pure **C99** (~125 KB binary on Linux x86-64).
 
 ![C99](docs/badges/c99.svg)
 ![Linux x86-64](docs/badges/linux-x86-64.svg)
@@ -13,17 +13,18 @@ Read-only network diagnostics, Netlink path correlation, non-blocking port scann
 ![tul-netshell showing a BGP FlowSpec config preview](docs/badges/terminal.svg)
 
 - **Zero heavy runtimes:** No Python, no Node.js, no `popen()`, no child shell processes.
-- **Direct kernel telemetry:** Reads `/proc/net/*`, `getifaddrs()`, and `AF_NETLINK` (`NETLINK_ROUTE`).
+- **Direct kernel telemetry (`user-view` vs `diagnose-view`):** Reads `/proc/net/{dev,route,tcp,udp,arp,snmp,netstat,softnet_stat}`, `getifaddrs()`, `AF_NETLINK` (`RTM_GETROUTE`, `RTM_GETLINK` `IFLA_XDP` + `IFLA_STATS64`), and read-only `bpf()` program info.
+- **Live terminal watch (`--watch`):** Non-blocking `poll()` loop over raw `termios` showing per-interface `RX/TX PPS`, `KB/s`, drops/errors, socket states, RTT, TCP retransmits, and softnet drops (`+`/`-`/`r`/`q`).
 - **Non-blocking port & banner scanner:** Bounded concurrency using `SOCK_NONBLOCK`, `poll()`, and `SO_ERROR` with RTT measurement and FIPS 180-4 SHA-256 receipts.
-- **One-Shot Path Diagnostics:** Correlates local kernel route lookup, RPF asymmetric-routing sanity check, and optional Cisco IOS-XE RESTCONF operational state.
+- **NETCONF/YANG over SSH (port 830):** Read-only RFC 6241/6242 (`1.0` EOM and `1.1` chunked framing) via `libssh2` with SSH hostkey SHA-256 pinning / `known_hosts` verification (`capabilities`, `get`, `get-config` on `<running/>` only).
 - **Offline ACL & Mitigation Auditor:** Detects shadowed rules, broad `0.0.0.0/0` permits, and simulates 5-tuple First-Match verdicts; generates S-RTBH (RFC 5635) and BGP FlowSpec (RFC 8955) config previews without pushing to devices.
-- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 14 strictly read-only tools (including one-shot `tul_audit`, Cisco IOS-XE RESTCONF, Cisco ISE Open API/MnT with mTLS + MnT circuit breaker, and live TLS/X.509 cert inspection) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
+- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 15 strictly read-only tools (including `tul_netconf`, `tul_cisco_restconf`, `tul_cisco_ise` with mTLS + MnT circuit breaker, `tul_tls_inspect`, and `tul_audit`) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
 
 [Build](#build) · [Terminal UI](#terminal-ui) · [Commands](#commands) · [Cisco IOS-XE](#cisco-ios-xe) · [MCP server](#mcp-server) · [XDP filter](#xdp-filter) · [Source layout](#source-layout) · [Limits](#limits)
 
 ## Build
 
-Requires a C99 compiler and `libcurl` development headers (`clang` and `libbpf-dev` optional for XDP).
+Requires a C99 compiler, `libcurl` (`libcurl4-openssl-dev`), and `libssh2` (`libssh2-1-dev`) development headers (`clang` and `libbpf-dev` optional for XDP).
 
 ```bash
 git clone https://github.com/Grar00t/tul-netshell
@@ -37,32 +38,35 @@ make xdp    # build/tul_xdp_drop.o
 ## Terminal UI
 
 ```bash
-./build/tul-netshell
+./build/tul-netshell                   # interactive TUI (<tul> / <tul-diag>)
+./build/tul-netshell --watch 1000 1.1.1.1  # live watch loop (+/- interval, r refresh, q quit)
 ```
 
 | Key | Action |
 |---|---|
-| `1`–`8` | Open a tab |
+| `1`–`6` (`1`–`4` in diag) | Open a tab |
 | `Tab` | Next tab |
-| `PgUp` / `PgDn` | Scroll |
-| `Up` / `Down` | Command history |
-| `r` | Refresh |
-| `Ctrl+C` | Quit |
-
-Number keys and `r` work only while the prompt is empty.
+| `d` | Toggle `user-view` (`<tul>`) / `diagnose-view` (`<tul-diag>`) |
+| `w` | Enter live `watch` mode |
+| `q` / `Ctrl+C` | Quit |
 
 ## Commands
 
-Run one command and exit with `--cmd`. Add `--json` for JSON output.
+Run one command and exit with `--cmd`. Add `--diagnose` for `diagnose-view` telemetry commands and `--json` for JSON output.
 
 | Command | Result |
 |---|---|
 | `summary` | Host, OS, user, primary interface, default gateway |
-| `ifaces`, `sockets`, `routes`, `arp` | Live Linux kernel tables |
+| `ifaces`, `sockets`, `routes`, `arp` | Live Linux kernel tables (`ifaces` includes `rx/tx_errors` and `rx/tx_dropped`) |
+| `diag-snmp` (`--diagnose`) | `/proc/net/snmp` IP/ICMP/TCP/UDP counters & error/retransmit stats |
+| `diag-netstat` (`--diagnose`) | `/proc/net/netstat` `TcpExt`/`IpExt` counters (SYN cookies, listen drops, timeouts, csum errors) |
+| `diag-softnet` (`--diagnose`) | `/proc/net/softnet_stat` per-CPU processed/dropped/time_squeeze counters |
+| `diag-xdp [iface]` (`--diagnose`) | Netlink `RTM_GETLINK` `IFLA_XDP` mode/prog_id, `IFLA_STATS64` drops/errors, `bpf()` prog info |
 | `scan <ip> <ports> [timeout_ms]` | Non-blocking TCP scan (e.g. `22,53,80,443`) + banner + SHA-256 |
 | `audit <host/ip> [ports] [tmo]` | One-shot terminal/JSON audit: DNS + Netlink path/RPF + TCP scan + TLS cert + SHA-256 |
 | `tls <host> [port]` | Live TLS/X.509 certificate inspection (Subject, Issuer, expiry, SHA-256) |
 | `ise <op> [arg]` | Read-only Cisco ISE Open API & MnT query (`deployment-nodes`, `active-count`, `session-by-mac/ip/user`) |
+| `netconf <op> [filter]` | Read-only NETCONF/YANG over SSH port 830 (`capabilities`, `get`, `get-config`) |
 | `path <ip>` | Netlink/`/proc` route lookup + RPF sanity check |
 | `acl-check <src> <dst> <proto> <port> <rules>` | Offline First-Match 5-tuple dry-run & shadow audit |
 | `nat [host] [ext]` | SSDP/UPnP gateway discovery, double-NAT & CGNAT check |
@@ -93,6 +97,23 @@ Resources: `interfaces`, `interfaces-oper`, `routes`, `static-routes`, `static-r
 
 Set `TUL_CISCO_PORT` to use another port. TLS certificates are verified by default. For a lab device with a self-signed certificate, set `TUL_CISCO_INSECURE=1`.
 
+### NETCONF/YANG over SSH (port 830, RFC 6241/6242)
+
+```bash
+export TUL_NETCONF_HOST="127.0.0.1"
+export TUL_NETCONF_PORT=830
+export TUL_NETCONF_USER="root"
+export TUL_NETCONF_PASS="<password>"
+# Pin hostkey SHA-256 (or set TUL_NETCONF_KNOWN_HOSTS=<path> / TUL_NETCONF_INSECURE_HOSTKEY=1 for lab):
+export TUL_NETCONF_HOSTKEY_SHA256="<64-hex-sha256>"
+
+./build/tul-netshell --cmd "netconf capabilities"
+./build/tul-netshell --cmd "netconf get interfaces"
+./build/tul-netshell --cmd "netconf get-config interfaces"
+```
+
+Strictly read-only (`capabilities`, `get`, `get-config` on `<running/>`); `<edit-config>`, `<copy-config>`, `<delete-config>`, and `<commit>` are rejected.
+
 ## MCP server
 
 `--mcp` speaks line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) on `stdin` and `stdout` and works with Cisco MCP Inspector and local LLM clients.
@@ -113,6 +134,7 @@ Set `TUL_CISCO_PORT` to use another port. TLS certificates are verified by defau
 | `tul_tls_inspect` | Live read-only TLS/X.509 certificate inspector (Subject, Issuer, NotBefore/NotAfter, chain, SHA-256) |
 | `tul_cisco_ise` | Read-only Cisco ISE Open API & MnT queries (`deployment-nodes`, `certificates`, `policy-sets`, `active-count`, `active-list`, `session-by-mac/ip/user`) with per-user `X-ISE-Authorization`, mTLS (`ISE_CLIENT_CERT`/`ISE_CLIENT_KEY`), `ISE_CA_BUNDLE`, and MnT rate-gate/circuit breaker |
 | `tul_audit` | One-shot terminal/JSON audit combining DNS + Netlink path/RPF + TCP scan + live TLS cert + unified SHA-256 receipt |
+| `tul_netconf` | Read-only NETCONF/YANG over SSH (port 830, RFC 6242 1.0/1.1) via `libssh2` (`capabilities`, `get`, `get-config`) |
 
 **Stdio transport:**
 
@@ -151,13 +173,14 @@ Attaching needs `CAP_BPF` and `CAP_NET_ADMIN`. **Once attached, it can drop live
 | Path | Contents |
 |---|---|
 | `src/main.c` | Entry point and CLI options |
-| `src/tui.c`, `src/term_raw.c` | Terminal UI on raw `termios` and ANSI |
-| `src/os_bridge.c` | `/proc/net/*`, `getifaddrs()`, and `AF_NETLINK` route/RPF queries |
-| `src/net_probe.c` | SSDP, UPnP, NAT, DNS, non-blocking TCP scanner & banner grabber |
+| `src/tui.c`, `src/term_raw.c` | Terminal UI, `user-view`/`diagnose-view` gate, raw `termios`, non-blocking `poll()` watch loop |
+| `src/os_bridge.c` | `/proc/net/{dev,route,tcp,udp,arp,snmp,netstat,softnet_stat}`, `getifaddrs()`, `AF_NETLINK` (`RTM_GETROUTE`, `RTM_GETLINK` `IFLA_XDP`), `bpf()` |
+| `src/net_probe.c` | SSDP, UPnP, NAT, DNS, non-blocking TCP scanner & banner grabber, live TLS/X.509 inspector |
 | `src/cisco_restconf.c` | Read-only IOS-XE RESTCONF client (RFC 8040) |
 | `src/cisco_ise.c` | Read-only Cisco ISE Open API/MnT client (mTLS, per-user auth, MnT circuit breaker) |
+| `src/netconf_ssh.c` | Read-only NETCONF/YANG over SSH client (port 830, RFC 6241/6242 via `libssh2`) |
 | `src/tul_util.c` | CIDR, MAC, JA4, Base64, SHA-256, ACL auditor, RTBH/FlowSpec previews |
-| `src/mcp_server.c` | MCP JSON-RPC 2.0 stdio server & `TUL_MCP_TOKEN` auth gate |
+| `src/mcp_server.c` | MCP JSON-RPC 2.0 `stdio` & Streamable HTTP (`/mcp`, `/mcp/`) server + `TUL_MCP_TOKEN` auth gate |
 | `ebpf/tul_xdp_drop.c` | eBPF/XDP LPM-trie prefix drop filter |
 | `tests/` | Unit & sanitizer tests |
 
