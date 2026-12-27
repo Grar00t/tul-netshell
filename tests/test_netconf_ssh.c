@@ -59,6 +59,7 @@ int main(void)
 
     /* 4. Read-only RPC builder positive & write-rejection negative controls */
     assert(tul_netconf_build_readonly_rpc("get", "interfaces", 1U, buf, sizeof(buf)) == 0);
+    assert(strstr(buf, "xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"") != NULL);
     assert(strstr(buf, "<get><filter type=\"subtree\">") != NULL);
     assert(tul_netconf_build_readonly_rpc("get-config", "hostname", 2U, buf, sizeof(buf)) == 0);
     assert(strstr(buf, "<get-config><source><running/></source>") != NULL);

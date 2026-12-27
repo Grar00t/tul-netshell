@@ -20,6 +20,7 @@
 #define NETCONF_EOM_LEN 6U
 #define NETCONF_BASE_10 "urn:ietf:params:netconf:base:1.0"
 #define NETCONF_BASE_11 "urn:ietf:params:netconf:base:1.1"
+#define NETCONF_XML_NS  "urn:ietf:params:xml:ns:netconf:base:1.0"
 
 int tul_netconf_frame_10(const char *xml, char *out, size_t cap)
 {
@@ -197,7 +198,7 @@ int tul_netconf_build_readonly_rpc(const char *op, const char *filter_preset,
         int n = snprintf(out, cap,
                          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                          "<rpc message-id=\"%u\" xmlns=\"%s\"><close-session/></rpc>",
-                         msg_id, NETCONF_BASE_10);
+                         msg_id, NETCONF_XML_NS);
         return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
 
@@ -211,7 +212,7 @@ int tul_netconf_build_readonly_rpc(const char *op, const char *filter_preset,
                          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                          "<rpc message-id=\"%u\" xmlns=\"%s\">"
                          "<get><filter type=\"subtree\">%s</filter></get></rpc>",
-                         msg_id, NETCONF_BASE_10, flt);
+                         msg_id, NETCONF_XML_NS, flt);
         return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
     if (strcmp(op, "get-config") == 0) {
@@ -220,7 +221,7 @@ int tul_netconf_build_readonly_rpc(const char *op, const char *filter_preset,
                          "<rpc message-id=\"%u\" xmlns=\"%s\">"
                          "<get-config><source><running/></source>"
                          "<filter type=\"subtree\">%s</filter></get-config></rpc>",
-                         msg_id, NETCONF_BASE_10, flt);
+                         msg_id, NETCONF_XML_NS, flt);
         return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
     /* Explicitly reject edit-config, copy-config, delete-config, commit, lock, etc. */
