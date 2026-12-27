@@ -1,161 +1,95 @@
-<div align="center">
-
 # tul-netshell
 
-**A ∼87 KB native C99 binary (no Python, no Node.js, no shell spawning, no embedded HTTP server) uniting direct Linux `/proc` telemetry, LAN/UPnP probing, Cisco IOS-XE RESTCONF, eBPF/XDP prefix filtering, and a 7-tool read-only MCP `stdio` server for your custom local model.**
+Read-only network diagnostics for Linux, in C99. One ∼87 KB binary: terminal UI, one-shot CLI, and MCP `stdio` server.
 
-![C99: Native Binary](docs/badges/c99.svg)
-![Linux: x86-64](docs/badges/linux-x86-64.svg)
-![eBPF/XDP: LPM Trie](docs/badges/ebpf-xdp.svg)
-![Cisco IOS-XE: RESTCONF](docs/badges/cisco-ios-xe-restconf.svg)
-![MCP: 2025-11-25](docs/badges/mcp-2025-11-25.svg)
-![Mode: Read-Only](docs/badges/read-only.svg)
-![License: MIT / Dual BSD-GPL](docs/badges/license.svg)
+![C99](docs/badges/c99.svg)
+![Linux x86-64](docs/badges/linux-x86-64.svg)
+![eBPF/XDP](docs/badges/ebpf-xdp.svg)
+![Cisco IOS-XE RESTCONF](docs/badges/cisco-ios-xe-restconf.svg)
+![MCP 2025-11-25](docs/badges/mcp-2025-11-25.svg)
+![Read-Only](docs/badges/read-only.svg)
+![License](docs/badges/license.svg)
 
-[Why `tul-netshell`?](#why-tul-netshell) · [Architecture](#architecture) · [Modules & Layout](#modules--layout) · [Quick Start](#quick-start-build--test) · [Usage](#usage) · [Security Model](#security-model-scope--limits) · [License](#license)
+![tul-netshell showing a BGP FlowSpec config preview](docs/terminal.svg)
 
-</div>
+## Build
 
-## Why `tul-netshell`?
-
-- **Single ∼87 KB native binary, zero heavy runtimes:** Compiled C99 with minimal native dependencies: `libcurl`, plus optional `clang` and `libbpf-dev` for the XDP object. No Python interpreter, no Node.js runtime, and no embedded HTTP server.
-- **Direct kernel and protocol reads without shell spawning:** Reads Linux `/proc/net/*` tables and `getifaddrs()` directly in-process rather than shelling out to external CLI wrappers.
-- **Strictly read-only operational posture:** Uses only `HTTPS GET` against Cisco IOS-XE RESTCONF, generates S-RTBH and BGP FlowSpec config previews without pushing them, rejects shell metacharacters, and stamps the TUI table and NAT reports with SHA-256.
-- **Native MCP `stdio` integration:** Exposes 7 read-only tools over line-delimited JSON-RPC 2.0 (`2025-11-25`) on `stdin`/`stdout` for any MCP-compatible client / your custom local model via MCP.
-
-| Dimension | `tul-netshell` (C99) | Typical Python / Node.js Network Tooling |
-|---|---|---|
-| **Binary Footprint** | Single ∼87 KB Linux x86-64 native binary | Script files plus an interpreter and package dependencies |
-| **Runtime Dependencies** | Zero heavy runtimes (no Python, no Node.js); links `libcurl` | Interpreter or runtime, often with third-party packages |
-| **Process Execution** | Parses `/proc/net/*` and `getifaddrs()` directly in-process; no shell spawning | Often invokes subprocess wrappers around system binaries |
-| **Operational Safety** | Strictly read-only (`HTTPS GET` only, no `POST`/`PATCH`/`DELETE`), shell metacharacter rejection, SHA-256 receipts | Varies by tool; may mix read and write paths |
-
-## Architecture
-
-```text
-┌───────────────────────────────────────────────────────────────────────────┐
-│                                INTERFACES                                 │
-│  ┌─────────────────────┐   ┌──────────────┐   ┌────────────────────────┐  │
-│  │ Direct-Terminal TUI │   │ One-Shot CLI │   │ MCP stdio JSON-RPC 2.0 │  │
-│  └─────────────────────┘   └──────────────┘   └────────────────────────┘  │
-└─────────────────────────────────────┬─────────────────────────────────────┘
-                                      ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│                             CORE C99 ENGINES                              │
-│  ┌───────────┐  ┌───────────┐  ┌─────────────────┐  ┌──────────────────┐  │
-│  │ OS Bridge │  │ Net Probe │  │ IOS-XE RESTCONF │  │ RFC/Crypto Utils │  │
-│  └───────────┘  └───────────┘  └─────────────────┘  └──────────────────┘  │
-└─────────────────────────────────────┬─────────────────────────────────────┘
-                                      ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│                                  TARGETS                                  │
-│ ┌──────────────┐ ┌──────────────┐ ┌───────────────┐ ┌───────────────────┐ │
-│ │ Linux /proc  │ │  LAN/SSDP/   │ │ Cisco IOS-XE  │ │   Linux Kernel    │ │
-│ │ & getifaddrs │ │ UPnP/DNS/TCP │ │   HTTPS GET   │ │ eBPF/XDP LPM Trie │ │
-│ └──────────────┘ └──────────────┘ └───────────────┘ └───────────────────┘ │
-└───────────────────────────────────────────────────────────────────────────┘
-```
-
-The eBPF/XDP object is built and attached separately from the userspace binary.
-
-## Modules & Layout
-
-| Source Path | Component | Responsibilities & Protocols / APIs |
-|---|---|---|
-| `src/tui.c`, `src/term_raw.c` | Direct-Terminal TUI | Raw POSIX `termios` + VT100/ANSI 4-zone dark layout: telemetry header, module tabs, scrollable table with SHA-256 receipt, and bottom `:: Command execute::` allowlisted prompt. |
-| `src/os_bridge.c` | Linux OS Bridge | Direct parsing of `/proc/net/route`, `/proc/net/tcp`, `/proc/net/udp`, `/proc/net/arp`, `/proc/net/dev`, and `getifaddrs()` with no shell spawning. |
-| `src/net_probe.c` | LAN / NAT / UPnP Probe | UDP SSDP `M-SEARCH` (unicast to gateway + `239.255.255.250:1900`), `rootDesc.xml` parsing (`WANIPConnection:1/2`, `WANPPPConnection:1`), `GetExternalIPAddress` and `GetStatusInfo` queries, RFC 1918 double-NAT / RFC 6598 CGNAT detection, SHA-256 hashing of the JSON report, DNS A lookup, and non-blocking TCP port probes. |
-| `src/cisco_restconf.c` | Cisco IOS-XE RESTCONF | Read-only `HTTPS GET` (`Accept: application/yang-data+json`, RFC 8040) for `ietf-interfaces:interfaces`, `Cisco-IOS-XE-interfaces-oper:interfaces`, `ietf-routing:routing-state`, `Cisco-IOS-XE-native:native/hostname`, and `ip-route-interface-forwarding-list` (including RFC 8040 comma-separated multi-key `=prefix,mask` lookups). Strict TLS verification enabled by default. |
-| `src/tul_util.c` | RFC / Fingerprint Utilities | IPv4/CIDR and Cisco wildcard mask calculator, IEEE/Cisco MAC validator, JA4 TLS fingerprint parser, Base64, FIPS 180-4 SHA-256, and read-only IOS-XE config preview generators for RFC 5635 S-RTBH and RFC 8955 BGP FlowSpec. |
-| `src/mcp_server.c` | MCP `stdio` Server | Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdin`/`stdout` exposing 7 read-only tools. |
-| `ebpf/tul_xdp_drop.c` | eBPF/XDP Prefix Drop Filter | Linux XDP program using `BPF_MAP_TYPE_LPM_TRIE` and per-CPU pass/drop counters for IPv4 (with up to two 802.1Q/QinQ VLAN tags), matching the same prefixes used in RTBH/FlowSpec rules. |
-
-## Quick Start: Build & Test
-
-**Requirements:** a C99 compiler and `libcurl` development headers. `clang` and `libbpf-dev` are optional, for the XDP target only.
+Needs a C99 compiler and `libcurl` headers. The XDP target also needs `clang` and `libbpf-dev`.
 
 ```bash
-# Build the native userspace binary (./build/tul-netshell)
-make
-
-# Run the tests
+make        # build/tul-netshell
 make test
-
-# Sanitizer target (-fsanitize=address,undefined -fno-sanitize-recover=all)
-make san
-
-# Optional: build the eBPF/XDP object (build/tul_xdp_drop.o, target bpf)
-make xdp
+make san    # ASan + UBSan
+make xdp    # build/tul_xdp_drop.o
 ```
 
-## Usage
-
-### Interactive Terminal TUI
+## Use
 
 ```bash
-./build/tul-netshell
-```
-
-### One-Shot Read-Only CLI
-
-```bash
+./build/tul-netshell                          # terminal UI
 ./build/tul-netshell --cmd "summary"
 ./build/tul-netshell --cmd "routes" --json
 ./build/tul-netshell --cmd "nat ext" --json
 ./build/tul-netshell --cmd "cidr 192.168.0.139/24"
 ./build/tul-netshell --cmd "ja4 t13d1516h2_8daaf6152771_e5627efa2ab1"
+```
 
-# Config previews only; nothing is pushed to a device
+RTBH and FlowSpec commands print an IOS-XE config preview. Nothing is sent to a device.
+
+```bash
 ./build/tul-netshell --cmd "rtbh 203.0.113.0/24 65535:666"
 ./build/tul-netshell --cmd "flowspec 203.0.113.0/24 udp 53"
 ```
 
-### Cisco IOS-XE RESTCONF (Read-Only)
-
-Strict TLS verification is enabled by default. Set `TUL_CISCO_INSECURE=1` only for lab devices using self-signed certificates.
+### Cisco IOS-XE
 
 ```bash
 export TUL_CISCO_HOST="<host>"
 export TUL_CISCO_USER="<username>"
 export TUL_CISCO_PASS="<password>"
-# export TUL_CISCO_INSECURE=1 # lab self-signed certs only
+# export TUL_CISCO_INSECURE=1   # lab self-signed certs only
 
 ./build/tul-netshell --cmd "cisco interfaces-oper"
 ./build/tul-netshell --cmd "cisco static-routes"
 ./build/tul-netshell --cmd "cisco static-route 203.0.113.0/24"
 ```
 
-### MCP `stdio` Mode
+### MCP
 
-Exposes 7 read-only tools over line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) on `stdin`/`stdout` for any MCP-compatible client / your custom local model via MCP.
+Seven read-only tools over line-delimited JSON-RPC 2.0, for any MCP-compatible client.
 
 ```bash
-# Initialize
-printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n' | ./build/tul-netshell --mcp
+printf '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n' | ./build/tul-netshell --mcp
 
-# List the exposed tools
-printf '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | ./build/tul-netshell --mcp
-
-# Optional local-client token binding (rejects requests without matching params.auth_token)
+# Reject requests without a matching params.auth_token
 TUL_MCP_TOKEN="<secret>" ./build/tul-netshell --mcp
 ```
 
-## Security Model, Scope & Limits
+## Source
 
-- **Strict read-only enforcement:** Performs no device configuration writes and issues no `POST`, `PATCH`, or `DELETE` requests to routers. The TUI prompt (`:: Command execute::`) is allowlisted, and shell metacharacters are rejected.
-- **SHA-256 receipts:** The scrollable TUI table carries a SHA-256 receipt, and the LAN/NAT/UPnP JSON report is hashed with FIPS 180-4 SHA-256.
-- **Transport security:** Cisco IOS-XE RESTCONF uses strict TLS verification by default. `TUL_CISCO_INSECURE=1` is lab-only, for self-signed certificates.
-- **MCP token binding:** With the optional `TUL_MCP_TOKEN` set, requests without a matching `params.auth_token` are rejected.
-- **Platform support:** Tested on Linux x86-64. Windows PowerShell/Console VT support is not yet implemented.
-- **eBPF/XDP privileges:** `make xdp` only builds `build/tul_xdp_drop.o`. Attaching it to an interface requires `CAP_BPF`/`CAP_NET_ADMIN`, via `bpftool` or the `ip link` command below. Once attached, the filter can drop live traffic on that interface.
+| Path | What it does |
+|---|---|
+| `src/tui.c`, `src/term_raw.c` | Terminal UI on raw `termios` and ANSI |
+| `src/os_bridge.c` | Reads `/proc/net/*` and `getifaddrs()`; no shell |
+| `src/net_probe.c` | SSDP/UPnP, double-NAT and CGNAT detection, DNS A, TCP ports |
+| `src/cisco_restconf.c` | RESTCONF `GET` client (RFC 8040) |
+| `src/tul_util.c` | CIDR, MAC, JA4, Base64, SHA-256, RTBH and FlowSpec previews |
+| `src/mcp_server.c` | MCP `stdio` server |
+| `ebpf/tul_xdp_drop.c` | XDP IPv4 prefix drop filter (LPM trie, up to two VLAN tags) |
+
+## Limits
+
+- No `POST`, `PATCH`, or `DELETE` to routers. Shell metacharacters are rejected.
+- TLS verification is on by default.
+- Tested on Linux x86-64 only. No Windows support yet.
+- `make xdp` only builds the filter. Attaching it needs `CAP_BPF`/`CAP_NET_ADMIN` and can drop live traffic:
 
 ```bash
 ip link set dev <iface> xdp obj build/tul_xdp_drop.o sec xdp
 ```
 
-This tool is read-only by design. Do not use it with production credentials outside your own lab.
+Do not use it with production credentials outside your own lab.
 
 ## License
 
-- **Userspace sources:** MIT (see [`LICENSE`](LICENSE)).
-- **Kernel XDP source (`ebpf/tul_xdp_drop.c`):** `Dual BSD/GPL`, a GPL-compatible license declaration for the Linux BPF verifier.
+MIT ([`LICENSE`](LICENSE)). `ebpf/tul_xdp_drop.c` is Dual BSD/GPL.
