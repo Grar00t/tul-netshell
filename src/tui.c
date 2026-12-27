@@ -2,6 +2,7 @@
 #include "cisco_ise.h"
 #include "cisco_restconf.h"
 #include "net_probe.h"
+#include "netconf_ssh.h"
 #include "os_bridge.h"
 #include "term_raw.h"
 #include "tul_util.h"
@@ -374,6 +375,9 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
     if (strcmp(argv[0], "ise") == 0 && argc >= 2) {
         long code = 0;
         return tul_ise_query(argv[1], (argc >= 3) ? argv[2] : NULL, NULL, out, out_cap, &code);
+    }
+    if (strcmp(argv[0], "netconf") == 0 && argc >= 2) {
+        return tul_netconf_query(argv[1], (argc >= 3) ? argv[2] : NULL, out, out_cap);
     }
     if (strcmp(argv[0], "tls") == 0 && argc >= 2) {
         int port = (argc >= 3) ? (int)strtol(argv[2], NULL, 10) : 443;

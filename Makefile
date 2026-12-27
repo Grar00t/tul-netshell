@@ -5,8 +5,8 @@ CFLAGS := -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809
 SANFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Isrc \
 	-fsanitize=address,undefined -fno-sanitize-recover=all
 
-LDFLAGS := $(shell pkg-config --libs libcurl 2>/dev/null || echo -lcurl)
-CURL_INC := $(shell pkg-config --cflags libcurl 2>/dev/null)
+LDFLAGS := $(shell pkg-config --libs libcurl libssh2 2>/dev/null || echo "-lcurl -lssh2")
+CURL_INC := $(shell pkg-config --cflags libcurl libssh2 2>/dev/null)
 
 BUILD := build
 BIN := $(BUILD)/tul-netshell
@@ -18,6 +18,7 @@ CORE_SRCS := \
 	src/net_probe.c \
 	src/cisco_restconf.c \
 	src/cisco_ise.c \
+	src/netconf_ssh.c \
 	src/tul_util.c \
 	src/mcp_server.c
 
@@ -30,6 +31,7 @@ TEST_SRCS := \
 	tests/test_net_probe.c \
 	tests/test_tul_util.c \
 	tests/test_cisco_ise.c \
+	tests/test_netconf_ssh.c \
 	tests/test_mcp_server.c
 
 TEST_BINS := $(patsubst tests/%.c,$(BUILD)/%,$(TEST_SRCS))
