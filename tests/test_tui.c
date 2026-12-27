@@ -17,6 +17,18 @@ int main(void)
                             out, sizeof(out), 1) == 0);
     assert(strstr(out, "\"verdict\":\"permit\"") != NULL);
 
+    /* One-shot loopback audit (text & JSON) + negative control */
+    assert(tul_exec_command("audit 127.0.0.1 22,80 150", out, sizeof(out), 0) == 0);
+    assert(strstr(out, "=== TUL AUDIT: 127.0.0.1") != NULL);
+    assert(strstr(out, "[SHA256]") != NULL);
+
+    assert(tul_exec_command("audit 127.0.0.1 22,80 150", out, sizeof(out), 1) == 0);
+    assert(strstr(out, "\"audit_sha256\":\"") != NULL);
+    assert(strstr(out, "\"target\":\"127.0.0.1\"") != NULL);
+
+    assert(tul_exec_command("audit 127.0.0.1;id 22", out, sizeof(out), 0) != 0);
+    assert(strstr(out, "BLOCKED") != NULL);
+
     printf("test_tui: OK\n");
     return 0;
 }

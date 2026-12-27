@@ -95,6 +95,7 @@ int main(void)
     assert(strstr(http_resp, "tul_dns_lookup") != NULL);
     assert(strstr(http_resp, "tul_tls_inspect") != NULL);
     assert(strstr(http_resp, "tul_cisco_ise") != NULL);
+    assert(strstr(http_resp, "tul_audit") != NULL);
     unsetenv("TUL_MCP_TOKEN");
 
     /* Trailing-slash /mcp/ compatibility (matches Cisco ISE MCP & Claude Code configs) */

@@ -1,4 +1,5 @@
 #include "tui.h"
+#include "cisco_ise.h"
 #include "cisco_restconf.h"
 #include "net_probe.h"
 #include "os_bridge.h"
@@ -321,6 +322,19 @@ int tul_exec_command(const char *cmd, char *out, size_t out_cap, int as_json)
     if (strcmp(argv[0], "cisco") == 0 && argc >= 2) {
         long code = 0;
         return tul_cisco_query(argv[1], (argc >= 3) ? argv[2] : NULL, out, out_cap, &code);
+    }
+    if (strcmp(argv[0], "ise") == 0 && argc >= 2) {
+        long code = 0;
+        return tul_ise_query(argv[1], (argc >= 3) ? argv[2] : NULL, NULL, out, out_cap, &code);
+    }
+    if (strcmp(argv[0], "tls") == 0 && argc >= 2) {
+        int port = (argc >= 3) ? (int)strtol(argv[2], NULL, 10) : 443;
+        return tul_probe_tls_cert(argv[1], port, 1, out, out_cap);
+    }
+    if (strcmp(argv[0], "audit") == 0 && argc >= 2) {
+        const char *ports = (argc >= 3) ? argv[2] : NULL;
+        int tmo = (argc >= 4) ? (int)strtol(argv[3], NULL, 10) : 350;
+        return tul_run_target_audit(argv[1], ports, tmo, out, out_cap, as_json);
     }
 
     snprintf(out, out_cap, "Unknown command: %s", argv[0]);

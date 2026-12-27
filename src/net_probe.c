@@ -539,3 +539,129 @@ int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, s
     return 0;
 }
 
+int tul_run_target_audit(const char *target, const char *ports_spec, int timeout_ms,
+                         char *out, size_t out_cap, int as_json)
+{
+    if (!target || target[0] == '\0' || !out || out_cap < 512U) {
+        return -1;
+    }
+    if (tul_has_shell_metachar(target) || strchr(target, '/') != NULL) {
+        snprintf(out, out_cap, as_json ? "{\"error\":\"invalid target\"}" : "Invalid target");
+        return -1;
+    }
+    if (timeout_ms <= 0 || timeout_ms > 5000) {
+        timeout_ms = 350;
+    }
+
+    char resolved_ip[64] = "";
+    double dns_rtt = 0.0;
+    uint32_t tmp_ip = 0;
+    if (tul_parse_ipv4(target, &tmp_ip) == 0) {
+        tul_format_ipv4(tmp_ip, resolved_ip, sizeof(resolved_ip));
+    } else if (tul_probe_dns(target, resolved_ip, sizeof(resolved_ip), &dns_rtt) != 0) {
+        snprintf(out, out_cap, as_json ? "{\"error\":\"DNS resolution failed\"}" : "Audit failed: DNS resolution failed");
+        return -1;
+    }
+
+    tul_route_hop_t hop;
+    memset(&hop, 0, sizeof(hop));
+    int hop_ok = (tul_route_lookup_v4(resolved_ip, &hop) == 0);
+
+    const char *pspec = (ports_spec && ports_spec[0] != '\0') ? ports_spec : "22,53,80,443,8080,8443";
+    uint16_t ports[TUL_MAX_SCAN_PORTS];
+    int pcount = 0;
+    if (tul_parse_port_list(pspec, ports, TUL_MAX_SCAN_PORTS, &pcount) != 0) {
+        snprintf(out, out_cap, as_json ? "{\"error\":\"invalid port list\"}" : "Invalid port list");
+        return -1;
+    }
+
+    tul_scan_report_t scan;
+    if (tul_tcp_scan(resolved_ip, ports, pcount, timeout_ms, 16, &scan) != 0) {
+        snprintf(out, out_cap, as_json ? "{\"error\":\"port scan failed\"}" : "Port scan failed");
+        return -1;
+    }
+
+    int https_port = 0;
+    for (int i = 0; i < scan.port_count; ++i) {
+        if (scan.results[i].state == TUL_PORT_OPEN &&
+            (scan.results[i].port == 443U || scan.results[i].port == 8443U)) {
+            https_port = (int)scan.results[i].port;
+            break;
+        }
+    }
+
+    char tls_json[2048] = "null";
+    int tls_checked = 0;
+    if (https_port > 0) {
+        if (tul_probe_tls_cert(target, https_port, 1, tls_json, sizeof(tls_json)) == 0) {
+            tls_checked = 1;
+        } else {
+            snprintf(tls_json, sizeof(tls_json), "null");
+        }
+    }
+
+    char scan_json[4096];
+    scan_json[0] = '\0';
+    (void)tul_format_scan_report(&scan, scan_json, sizeof(scan_json), 1);
+
+    char digest_in[1024];
+    snprintf(digest_in, sizeof(digest_in), "%s|%s|%s|%s|%d|%s|%d",
+             target, resolved_ip,
+             hop_ok ? hop.oif_name : "none",
+             hop_ok ? hop.gateway : "none",
+             hop_ok ? hop.rpf_ok : 0,
+             scan.sha256, tls_checked);
+    char sha[65];
+    tul_sha256_hex((const uint8_t *)digest_in, strlen(digest_in), sha);
+
+    if (as_json) {
+        char e_target[300];
+        tul_json_escape(target, e_target, sizeof(e_target));
+        snprintf(out, out_cap,
+                 "{\"target\":\"%s\",\"ipv4\":\"%s\",\"dns_rtt_ms\":%.2f,"
+                 "\"path\":{\"ok\":%s,\"source\":\"%s\",\"oif\":\"%s\","
+                 "\"gateway\":\"%s\",\"table\":%u,\"rpf_ok\":%s},"
+                 "\"scan\":%s,\"tls\":%s,\"audit_sha256\":\"%s\"}",
+                 e_target, resolved_ip, dns_rtt,
+                 hop_ok ? "true" : "false",
+                 hop_ok ? hop.source : "none",
+                 hop_ok ? hop.oif_name : "none",
+                 hop_ok ? hop.gateway : "none",
+                 hop_ok ? (unsigned)hop.table_id : 0U,
+                 (hop_ok && hop.rpf_ok) ? "true" : "false",
+                 scan_json[0] ? scan_json : "null",
+                 tls_json, sha);
+        return 0;
+    }
+
+    size_t pos = 0;
+    pos += (size_t)snprintf(out + pos, out_cap - pos,
+                            "=== TUL AUDIT: %s (%s) ===\n"
+                            "[DNS]   %s -> %s (%.2f ms)\n"
+                            "[PATH]  source=%s oif=%s gw=%s table=%u rpf=%s\n"
+                            "[PORTS] open=%d closed=%d filtered=%d\n",
+                            target, resolved_ip, target, resolved_ip, dns_rtt,
+                            hop_ok ? hop.source : "none",
+                            hop_ok ? hop.oif_name : "none",
+                            hop_ok ? hop.gateway : "none",
+                            hop_ok ? (unsigned)hop.table_id : 0U,
+                            (hop_ok && hop.rpf_ok) ? "PASS" : "WARN",
+                            scan.open_count, scan.closed_count, scan.filtered_count);
+    for (int i = 0; i < scan.port_count && pos + 128U < out_cap; ++i) {
+        const char *st = (scan.results[i].state == TUL_PORT_OPEN) ? "open" :
+                         (scan.results[i].state == TUL_PORT_CLOSED) ? "closed" : "filtered";
+        pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                "        %5u/tcp  %-8s  %6.2f ms  %s\n",
+                                (unsigned)scan.results[i].port, st,
+                                scan.results[i].rtt_ms,
+                                scan.results[i].banner[0] ? scan.results[i].banner : "-");
+    }
+    if (pos + 256U < out_cap) {
+        pos += (size_t)snprintf(out + pos, out_cap - pos,
+                                "[TLS]   %s\n[SHA256] %s",
+                                tls_checked ? tls_json : "skipped (no open 443/8443)",
+                                sha);
+    }
+    return 0;
+}
+

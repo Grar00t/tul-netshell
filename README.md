@@ -17,7 +17,7 @@ Read-only network diagnostics, Netlink path correlation, non-blocking port scann
 - **Non-blocking port & banner scanner:** Bounded concurrency using `SOCK_NONBLOCK`, `poll()`, and `SO_ERROR` with RTT measurement and FIPS 180-4 SHA-256 receipts.
 - **One-Shot Path Diagnostics:** Correlates local kernel route lookup, RPF asymmetric-routing sanity check, and optional Cisco IOS-XE RESTCONF operational state.
 - **Offline ACL & Mitigation Auditor:** Detects shadowed rules, broad `0.0.0.0/0` permits, and simulates 5-tuple First-Match verdicts; generates S-RTBH (RFC 5635) and BGP FlowSpec (RFC 8955) config previews without pushing to devices.
-- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 13 strictly read-only tools (including Cisco IOS-XE RESTCONF, Cisco ISE Open API/MnT with mTLS + MnT circuit breaker, and live TLS/X.509 cert inspection) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
+- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 14 strictly read-only tools (including one-shot `tul_audit`, Cisco IOS-XE RESTCONF, Cisco ISE Open API/MnT with mTLS + MnT circuit breaker, and live TLS/X.509 cert inspection) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
 
 [Build](#build) · [Terminal UI](#terminal-ui) · [Commands](#commands) · [Cisco IOS-XE](#cisco-ios-xe) · [MCP server](#mcp-server) · [XDP filter](#xdp-filter) · [Source layout](#source-layout) · [Limits](#limits)
 
@@ -60,6 +60,9 @@ Run one command and exit with `--cmd`. Add `--json` for JSON output.
 | `summary` | Host, OS, user, primary interface, default gateway |
 | `ifaces`, `sockets`, `routes`, `arp` | Live Linux kernel tables |
 | `scan <ip> <ports> [timeout_ms]` | Non-blocking TCP scan (e.g. `22,53,80,443`) + banner + SHA-256 |
+| `audit <host/ip> [ports] [tmo]` | One-shot terminal/JSON audit: DNS + Netlink path/RPF + TCP scan + TLS cert + SHA-256 |
+| `tls <host> [port]` | Live TLS/X.509 certificate inspection (Subject, Issuer, expiry, SHA-256) |
+| `ise <op> [arg]` | Read-only Cisco ISE Open API & MnT query (`deployment-nodes`, `active-count`, `session-by-mac/ip/user`) |
 | `path <ip>` | Netlink/`/proc` route lookup + RPF sanity check |
 | `acl-check <src> <dst> <proto> <port> <rules>` | Offline First-Match 5-tuple dry-run & shadow audit |
 | `nat [host] [ext]` | SSDP/UPnP gateway discovery, double-NAT & CGNAT check |
@@ -109,6 +112,7 @@ Set `TUL_CISCO_PORT` to use another port. TLS certificates are verified by defau
 | `tul_dns_lookup` | Native C99 DNS A lookup (`getaddrinfo`, zero subprocess) with RTT |
 | `tul_tls_inspect` | Live read-only TLS/X.509 certificate inspector (Subject, Issuer, NotBefore/NotAfter, chain, SHA-256) |
 | `tul_cisco_ise` | Read-only Cisco ISE Open API & MnT queries (`deployment-nodes`, `certificates`, `policy-sets`, `active-count`, `active-list`, `session-by-mac/ip/user`) with per-user `X-ISE-Authorization`, mTLS (`ISE_CLIENT_CERT`/`ISE_CLIENT_KEY`), `ISE_CA_BUNDLE`, and MnT rate-gate/circuit breaker |
+| `tul_audit` | One-shot terminal/JSON audit combining DNS + Netlink path/RPF + TCP scan + live TLS cert + unified SHA-256 receipt |
 
 **Stdio transport:**
 

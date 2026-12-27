@@ -178,7 +178,8 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
                  "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}},"
                  "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}},"
                  "{\"name\":\"tul_tls_inspect\",\"description\":\"Live read-only TLS/X.509 certificate inspector (Subject, Issuer, expiry, chain) with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"},\"verify\":{\"type\":\"integer\"}},\"required\":[\"host\"]}},"
-                 "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API & MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"policy-sets\",\"active-count\",\"active-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}"
+                 "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API & MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"policy-sets\",\"active-count\",\"active-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}},"
+                 "{\"name\":\"tul_audit\",\"description\":\"One-shot terminal/JSON network audit: DNS + Netlink path/RPF + non-blocking TCP scan + live TLS cert + SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\"]}}"
                  "]}}",
                  id_json);
         return 0;
@@ -388,6 +389,16 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
             } else {
                 snprintf(out, sizeof(out), "Missing op parameter for tul_cisco_ise");
             }
+        } else if (strcmp(tool, "tul_audit") == 0) {
+            char target[256] = {0}, ports[256] = {0};
+            int tmo = 350;
+            (void)extract_json_int(line, "timeout_ms", &tmo);
+            if (extract_json_str(line, "target", target, sizeof(target)) == 0) {
+                (void)extract_json_str(line, "ports", ports, sizeof(ports));
+                rc = tul_run_target_audit(target, ports[0] ? ports : NULL, tmo, out, sizeof(out), 1);
+            } else {
+                snprintf(out, sizeof(out), "Missing target parameter for tul_audit");
+            }
         } else {
             snprintf(out, sizeof(out), "Unknown tool: %s", tool);
         }
@@ -541,7 +552,7 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
             http_out, http_cap, 200, "OK", "application/json", NULL,
             "{\"service\":\"tul-netshell\",\"version\":\"2.0.0\","
             "\"transport\":\"streamable-http\",\"endpoint\":\"/mcp\","
-            "\"tools\":13,\"read_only\":true}");
+            "\"tools\":14,\"read_only\":true}");
     }
 
     if (strcmp(path, "/mcp") != 0 && strcmp(path, "/mcp/") != 0) {
