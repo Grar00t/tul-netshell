@@ -18,7 +18,7 @@ Read-only network diagnostics, Linux kernel telemetry (`diagnose-view` + live `w
 - **Non-blocking port & banner scanner:** Bounded concurrency using `SOCK_NONBLOCK`, `poll()`, and `SO_ERROR` with RTT measurement and FIPS 180-4 SHA-256 receipts.
 - **NETCONF/YANG over SSH (port 830):** Read-only RFC 6241/6242 (`1.0` EOM and `1.1` chunked framing) via `libssh2` with SSH hostkey SHA-256 pinning / `known_hosts` verification (`capabilities`, `get`, `get-config` on `<running/>` only).
 - **Offline ACL & Mitigation Auditor:** Detects shadowed rules, broad `0.0.0.0/0` permits, and simulates 5-tuple First-Match verdicts; generates S-RTBH (RFC 5635) and BGP FlowSpec (RFC 8955) config previews without pushing to devices.
-- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 15 strictly read-only tools (including `tul_netconf`, `tul_cisco_restconf`, `tul_cisco_ise` with mTLS + MnT circuit breaker, `tul_tls_inspect`, and `tul_audit`) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
+- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp` and `/mcp/`)** for Cisco DevNet Web MCP Inspector, Claude Code, and local LLMs — exposing 17 strictly read-only tools (including `tul_cisco_cli_show`, `tul_cisco_fmc`, `tul_netconf`, `tul_cisco_restconf`, `tul_cisco_ise` with mTLS + MnT circuit breaker, `tul_tls_inspect`, and `tul_audit`) with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
 
 [Build](#build) · [Terminal UI](#terminal-ui) · [Commands](#commands) · [Cisco IOS-XE](#cisco-ios-xe) · [MCP server](#mcp-server) · [XDP filter](#xdp-filter) · [Source layout](#source-layout) · [Limits](#limits)
 
@@ -67,6 +67,8 @@ Run one command and exit with `--cmd`. Add `--diagnose` for `diagnose-view` tele
 | `tls <host> [port]` | Live TLS/X.509 certificate inspection (Subject, Issuer, expiry, SHA-256) |
 | `ise <op> [arg]` | Read-only Cisco ISE Open API & MnT query (`deployment-nodes`, `active-count`, `session-by-mac/ip/user`) |
 | `netconf <op> [filter]` | Read-only NETCONF/YANG over SSH port 830 (`capabilities`, `get`, `get-config`) |
+| `cli-show <show cmd>` | Read-only Cisco IOS/IOS-XE SSH `show` (port 22, strict 7-command allowlist + secret redaction) |
+| `fmc <op>` | Read-only Cisco Secure FMC REST v1 query (`server-version`, `domains`, `devices`, `access-policies`, `network-objects`, `intrusion-policies`, `health-alerts`) |
 | `path <ip>` | Netlink/`/proc` route lookup + RPF sanity check |
 | `acl-check <src> <dst> <proto> <port> <rules>` | Offline First-Match 5-tuple dry-run & shadow audit |
 | `nat [host] [ext]` | SSDP/UPnP gateway discovery, double-NAT & CGNAT check |
@@ -135,6 +137,8 @@ Strictly read-only (`capabilities`, `get`, `get-config` on `<running/>`); `<edit
 | `tul_cisco_ise` | Read-only Cisco ISE Open API & MnT queries (`deployment-nodes`, `certificates`, `policy-sets`, `active-count`, `active-list`, `session-by-mac/ip/user`) with per-user `X-ISE-Authorization`, mTLS (`ISE_CLIENT_CERT`/`ISE_CLIENT_KEY`), `ISE_CA_BUNDLE`, and MnT rate-gate/circuit breaker |
 | `tul_audit` | One-shot terminal/JSON audit combining DNS + Netlink path/RPF + TCP scan + live TLS cert + unified SHA-256 receipt |
 | `tul_netconf` | Read-only NETCONF/YANG over SSH (port 830, RFC 6242 1.0/1.1) via `libssh2` (`capabilities`, `get`, `get-config`) |
+| `tul_cisco_cli_show` | Read-only Cisco IOS/IOS-XE SSH `show` over port 22 (7-command allowlist, hostkey SHA-256 pinning, secret redaction) |
+| `tul_cisco_fmc` | Read-only Cisco Secure FMC REST v1 queries (`server-version`, `domains`, `devices`, `access-policies`, `network-objects`, `intrusion-policies`, `health-alerts`) |
 
 **Stdio transport:**
 
@@ -178,6 +182,8 @@ Attaching needs `CAP_BPF` and `CAP_NET_ADMIN`. **Once attached, it can drop live
 | `src/net_probe.c` | SSDP, UPnP, NAT, DNS, non-blocking TCP scanner & banner grabber, live TLS/X.509 inspector |
 | `src/cisco_restconf.c` | Read-only IOS-XE RESTCONF client (RFC 8040) |
 | `src/cisco_ise.c` | Read-only Cisco ISE Open API/MnT client (mTLS, per-user auth, MnT circuit breaker) |
+| `src/cisco_cli_ssh.c` | Read-only Cisco SSH `show` allowlist client (port 22 via `libssh2`, secret redaction) |
+| `src/cisco_fmc.c` | Read-only Cisco Secure FMC REST v1 client (token auth + secret wipe via `libcurl`) |
 | `src/netconf_ssh.c` | Read-only NETCONF/YANG over SSH client (port 830, RFC 6241/6242 via `libssh2`) |
 | `src/tul_util.c` | CIDR, MAC, JA4, Base64, SHA-256, ACL auditor, RTBH/FlowSpec previews |
 | `src/mcp_server.c` | MCP JSON-RPC 2.0 `stdio` & Streamable HTTP (`/mcp`, `/mcp/`) server + `TUL_MCP_TOKEN` auth gate |
