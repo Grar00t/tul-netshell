@@ -115,7 +115,7 @@ Set `TUL_CISCO_PORT` to use another port. TLS certificates are verified by defau
 
 ## MCP server
 
-`--mcp` speaks line-delimited JSON-RPC 2.0 on `stdin` and `stdout`. It works with any MCP-compatible client, including your own local model.
+`--mcp` speaks line-delimited JSON-RPC 2.0 on `stdin` and `stdout`. It works with any MCP client.
 
 | Tool | Returns |
 |---|---|
