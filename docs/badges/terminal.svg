@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 408" role="img" aria-label="tul-netshell terminal: FlowSpec preview">
+<style>text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;white-space:pre}.b{font-weight:700}.g{fill:#00ff00}.l{fill:#5fff00}.r{fill:#ff0000}.a{fill:#ffaf00}.c{fill:#00d7ff}.m{fill:#808080}.t{fill:#d0d0d0}.w{fill:#ffffff}</style>
+<rect width="100%" height="100%" fill="#121212"/>
+<rect x="0" y="6" width="200" height="18" fill="#af0000"/>
+<rect x="200" y="6" width="448" height="18" fill="#262626"/>
+<rect x="0" y="60" width="632" height="18" fill="#262626"/>
+<rect x="632" y="60" width="80" height="18" fill="#af0000"/>
+<rect x="712" y="60" width="8" height="18" fill="#262626"/>
+<rect x="0" y="96" width="256" height="18" fill="#3a3a3a"/>
+<rect x="0" y="348" width="848" height="18" fill="#262626"/>
+<rect x="0" y="384" width="48" height="18" fill="#262626"/>
+<text x="8" y="19" textLength="184" class="w b">TUL-NETSHELL v1.0 [C99]</text>
+<text x="208" y="19" textLength="208" class="g b">READ-ONLY DIAGNOSTIC SHELL</text>
+<text x="424" y="19" textLength="8" class="m b">|</text>
+<text x="440" y="19" textLength="200" class="t b">UTC: 2026-12-27 19:08:36Z</text>
+<text x="8" y="37" textLength="56" class="m">System:</text>
+<text x="72" y="37" textLength="248" class="t">Linux 6.18.44-fc-v5796 (x86_64)</text>
+<text x="328" y="37" textLength="56" class="m">| User:</text>
+<text x="392" y="37" textLength="88" class="g b">uid=0(root)</text>
+<text x="488" y="37" textLength="56" class="m b">| Host:</text>
+<text x="552" y="37" textLength="16" class="w b">vm</text>
+<text x="8" y="55" textLength="32" class="m">NIC:</text>
+<text x="48" y="55" textLength="32" class="l">eth0</text>
+<text x="88" y="55" textLength="88" class="t">(192.0.2.2)</text>
+<text x="184" y="55" textLength="40" class="m">| GW:</text>
+<text x="232" y="55" textLength="72" class="c">192.0.2.1</text>
+<text x="312" y="55" textLength="48" class="m">| NAT:</text>
+<text x="368" y="55" textLength="136" class="a">UNPROBED(press 5)</text>
+<text x="512" y="55" textLength="64" class="m">| Cisco:</text>
+<text x="584" y="55" textLength="40" class="t">unset</text>
+<text x="16" y="73" textLength="64" class="t">1:IFACES</text>
+<text x="88" y="73" textLength="8" class="m">|</text>
+<text x="104" y="73" textLength="72" class="t">2:SOCKETS</text>
+<text x="184" y="73" textLength="8" class="m">|</text>
+<text x="200" y="73" textLength="64" class="t">3:ROUTES</text>
+<text x="272" y="73" textLength="8" class="m">|</text>
+<text x="288" y="73" textLength="40" class="t">4:ARP</text>
+<text x="336" y="73" textLength="8" class="m">|</text>
+<text x="352" y="73" textLength="80" class="t">5:UPNP/NAT</text>
+<text x="440" y="73" textLength="8" class="m">|</text>
+<text x="456" y="73" textLength="56" class="t">6:CISCO</text>
+<text x="520" y="73" textLength="8" class="m">|</text>
+<text x="536" y="73" textLength="80" class="t">7:TUL-UTIL</text>
+<text x="624" y="73" textLength="8" class="m">|</text>
+<text x="640" y="73" textLength="64" class="w b">8:OUTPUT</text>
+<text x="0" y="91" textLength="880" class="m">--------------------------------------------------------------------------------------------------------------</text>
+<text x="8" y="109" textLength="248" class="w b">:: Command Output :: (13 lines)</text>
+<text x="8" y="127" textLength="576" class="t">! Cisco IOS-XE BGP FlowSpec Preview (RFC 8955 AFI/SAFI 1/133, READ-ONLY)</text>
+<text x="8" y="145" textLength="360" class="t">class-map type traffic match-all TUL-FS-CLASS</text>
+<text x="16" y="163" textLength="360" class="t">match destination-address ipv4 203.0.113.0/24</text>
+<text x="16" y="181" textLength="144" class="t">match protocol udp</text>
+<text x="16" y="199" textLength="200" class="t">match destination-port 53</text>
+<text x="8" y="217" textLength="8" class="t">!</text>
+<text x="8" y="235" textLength="264" class="t">policy-map type pbr TUL-FS-POLICY</text>
+<text x="16" y="253" textLength="248" class="t">class type traffic TUL-FS-CLASS</text>
+<text x="24" y="271" textLength="32" class="t">drop</text>
+<text x="8" y="289" textLength="8" class="t">!</text>
+<text x="8" y="307" textLength="64" class="t">flowspec</text>
+<text x="16" y="325" textLength="152" class="t">address-family ipv4</text>
+<text x="24" y="343" textLength="296" class="t">service-policy type pbr TUL-FS-POLICY</text>
+<text x="8" y="361" textLength="288" class="l">flowspec 203.0.113.0/24 udp 53 -&gt; OK</text>
+<text x="304" y="361" textLength="544" class="m">| SHA256: 850d0bba898314b4 | [Tab] tabs [PgUp/Dn] scroll [r] refresh</text>
+<text x="8" y="379" textLength="168" class="r b">:: Command execute ::</text>
+<text x="184" y="379" textLength="360" class="m b">(read-only allowlist | type 'help' or 'quit')</text>
+<text x="8" y="397" textLength="32" class="g b">tul&gt;</text>
+</svg>
