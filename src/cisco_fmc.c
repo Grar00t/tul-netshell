@@ -1,4 +1,5 @@
 #include "cisco_fmc.h"
+#include "cisco_cli_ssh.h"
 #include "tul_util.h"
 
 #include <ctype.h>
@@ -33,10 +34,27 @@ int tul_fmc_valid_uuid(const char *uuid)
     return 1;
 }
 
-int tul_fmc_build_endpoint(const char *op, const char *domain_uuid,
+int tul_fmc_validate_host(const char *host)
+{
+    if (!host || host[0] == '\0' || strlen(host) > 128U) {
+        return -1;
+    }
+    if (tul_has_shell_metachar(host)) {
+        return -1;
+    }
+    /* Reject explicit non-HTTPS schemes or any URI scheme/path/userinfo */
+    if (strstr(host, "://") != NULL || strchr(host, '/') != NULL ||
+        strchr(host, '@') != NULL || strchr(host, '?') != NULL ||
+        strchr(host, '#') != NULL || strchr(host, ' ') != NULL) {
+        return -1;
+    }
+    return 0;
+}
+
+int tul_fmc_build_endpoint(const char *op, const char *domain_uuid, const char *policy_uuid,
                            int *needs_domain, char *path_out, size_t path_cap)
 {
-    if (!op || !path_out || path_cap < 128U) {
+    if (!op || !path_out || path_cap < 160U) {
         return -1;
     }
     if (needs_domain) {
@@ -55,19 +73,25 @@ int tul_fmc_build_endpoint(const char *op, const char *domain_uuid,
         return 0;
     }
 
-    const char *suffix = NULL;
+    char suffix[160];
     if (strcmp(op, "devices") == 0) {
-        suffix = "devices/devicerecords?expanded=true&limit=50";
+        snprintf(suffix, sizeof(suffix), "devices/devicerecords?expanded=true&limit=50");
     } else if (strcmp(op, "access-policies") == 0) {
-        suffix = "policy/accesspolicies?expanded=true&limit=50";
+        snprintf(suffix, sizeof(suffix), "policy/accesspolicies?expanded=true&limit=50");
+    } else if (strcmp(op, "access-rules") == 0) {
+        if (!tul_fmc_valid_uuid(policy_uuid)) {
+            return -1;
+        }
+        snprintf(suffix, sizeof(suffix), "policy/accesspolicies/%s/accessrules?expanded=true&limit=50",
+                 policy_uuid);
     } else if (strcmp(op, "network-objects") == 0) {
-        suffix = "object/networks?limit=50";
+        snprintf(suffix, sizeof(suffix), "object/networks?limit=50");
     } else if (strcmp(op, "intrusion-policies") == 0) {
-        suffix = "policy/intrusionpolicies?limit=50";
+        snprintf(suffix, sizeof(suffix), "policy/intrusionpolicies?limit=50");
     } else if (strcmp(op, "health-alerts") == 0) {
-        suffix = "health/alerts?limit=50";
+        snprintf(suffix, sizeof(suffix), "health/alerts?limit=50");
     } else {
-        return -1; /* reject any non-allowlisted or write operation */
+        return -1;
     }
 
     if (needs_domain) {
@@ -152,6 +176,10 @@ static int env_truthy(const char *name, int def_val)
 
 static void apply_fmc_tls(CURL *curl, int verify_cert, const char *ca_bundle)
 {
+#ifdef CURLOPT_PROTOCOLS_STR
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#endif
     if (ca_bundle && ca_bundle[0] != '\0') {
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle);
     }
@@ -164,7 +192,7 @@ static void apply_fmc_tls(CURL *curl, int verify_cert, const char *ca_bundle)
     }
 }
 
-int tul_fmc_query(const char *op, const char *per_user_auth,
+int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
                   char *out, size_t out_cap, long *http_code)
 {
     if (!op || !out || out_cap < 256U) {
@@ -175,16 +203,20 @@ int tul_fmc_query(const char *op, const char *per_user_auth,
     }
 
     int needs_domain = 0;
-    char probe_path[256];
-    if (tul_fmc_build_endpoint(op, NULL, &needs_domain, probe_path, sizeof(probe_path)) != 0) {
+    char probe_path[320];
+    if (tul_fmc_build_endpoint(op, NULL, arg, &needs_domain, probe_path, sizeof(probe_path)) != 0) {
         snprintf(out, out_cap,
-                 "{\"error\":\"invalid FMC op (allowed: server-version, domains, devices, access-policies, network-objects, intrusion-policies, health-alerts)\"}");
+                 "{\"error\":\"invalid FMC op or policy UUID (allowed: server-version, domains, devices, access-policies, access-rules <policy_uuid>, network-objects, intrusion-policies, health-alerts)\"}");
         return -1;
     }
 
     const char *host = getenv("FMC_HOST");
-    if (!host || host[0] == '\0' || tul_has_shell_metachar(host)) {
+    if (!host || host[0] == '\0') {
         snprintf(out, out_cap, "{\"error\":\"FMC_HOST is not configured\"}");
+        return -1;
+    }
+    if (tul_fmc_validate_host(host) != 0) {
+        snprintf(out, out_cap, "{\"error\":\"invalid FMC_HOST (plain hostname/IP only; non-HTTPS schemes rejected)\"}");
         return -1;
     }
     const char *port_s = getenv("FMC_PORT");
@@ -268,14 +300,14 @@ int tul_fmc_query(const char *op, const char *per_user_auth,
         return -1;
     }
 
-    char path[256];
-    if (tul_fmc_build_endpoint(op, needs_domain ? dom : NULL, NULL, path, sizeof(path)) != 0) {
+    char path[320];
+    if (tul_fmc_build_endpoint(op, needs_domain ? dom : NULL, arg, NULL, path, sizeof(path)) != 0) {
         secure_wipe(&ah, sizeof(ah));
         snprintf(out, out_cap, "{\"error\":\"failed to build FMC endpoint\"}");
         return -1;
     }
 
-    char url[512];
+    char url[640];
     snprintf(url, sizeof(url), "https://%s:%s%s", host, pstr, path);
 
     CURL *curl = curl_easy_init();
@@ -297,7 +329,7 @@ int tul_fmc_query(const char *op, const char *per_user_auth,
     secure_wipe(&ah, sizeof(ah));
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L); /* strictly read-only GET */
+    curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 8000L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fmc_write_cb);
@@ -318,6 +350,7 @@ int tul_fmc_query(const char *op, const char *per_user_auth,
         snprintf(out, out_cap, "{\"error\":\"FMC request failed: %s\"}", curl_easy_strerror(res));
         return -1;
     }
+    tul_redact_secrets(out);
     if (code < 200L || code >= 300L) {
         snprintf(out, out_cap, "{\"error\":\"FMC HTTP %ld\"}", code);
         return -1;

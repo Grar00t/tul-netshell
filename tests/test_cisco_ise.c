@@ -20,6 +20,22 @@ int main(void)
     assert(tul_ise_build_endpoint("policy-sets", NULL, &ep) == 0);
     assert(strcmp(ep.path, "/api/v1/policy/network-access/policy-set") == 0);
 
+    assert(tul_ise_build_endpoint("trusted-certs", NULL, &ep) == 0);
+    assert(strcmp(ep.path, "/api/v1/certs/trusted-certificate") == 0);
+
+    assert(tul_ise_build_endpoint("authz-profiles", NULL, &ep) == 0);
+    assert(strcmp(ep.path, "/ers/config/authorizationprofile") == 0);
+
+    assert(tul_ise_build_endpoint("mnt-version", NULL, &ep) == 0);
+    assert(ep.is_mnt == 1 && strcmp(ep.path, "/admin/API/mnt/Version") == 0);
+
+    assert(tul_ise_build_endpoint("auth-failures", NULL, &ep) == 0);
+    assert(ep.is_mnt == 1 && strcmp(ep.path, "/admin/API/mnt/FailureReasons") == 0);
+
+    assert(tul_ise_build_endpoint("auth-list", "aa:bb:cc:11:22:33", &ep) == 0);
+    assert(ep.is_mnt == 1 && strstr(ep.path, "/admin/API/mnt/AuthStatus/MACAddress/") != NULL);
+    assert(tul_ise_build_endpoint("auth-list", "not-a-mac", &ep) != 0);
+
     assert(tul_ise_build_endpoint("active-count", NULL, &ep) == 0);
     assert(ep.is_mnt == 1 && ep.is_heavy == 0);
 
@@ -69,12 +85,16 @@ int main(void)
     assert(retry > 6.5 && retry < 7.5);
     tul_ise_gate_reset();
 
-    /* 4. Unconfigured ISE_IP returns honest error (no mocks) */
+    /* 4. Unconfigured or non-HTTPS ISE_IP returns honest error (no mocks) */
     unsetenv("ISE_IP");
     char out[512];
     long code = 0;
     assert(tul_ise_query("deployment-nodes", NULL, NULL, out, sizeof(out), &code) != 0);
     assert(strstr(out, "ISE_IP") != NULL);
+
+    setenv("ISE_IP", "http://127.0.0.1", 1);
+    assert(tul_ise_query("deployment-nodes", NULL, NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "HTTPS") != NULL);
 
     /* 5. Per-user credential enforcement when ISE_REQUIRE_PER_USER_CREDENTIAL=true */
     setenv("ISE_IP", "127.0.0.1", 1);

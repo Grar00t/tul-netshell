@@ -3,6 +3,7 @@
 #include "cisco_fmc.h"
 #include "cisco_ise.h"
 #include "cisco_restconf.h"
+#include "cisco_support.h"
 #include "net_probe.h"
 #include "netconf_ssh.h"
 #include "os_bridge.h"
@@ -180,11 +181,12 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
             "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}}",
             "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}}",
             "{\"name\":\"tul_tls_inspect\",\"description\":\"Live read-only TLS/X.509 certificate inspector (Subject, Issuer, expiry, chain) with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"},\"verify\":{\"type\":\"integer\"}},\"required\":[\"host\"]}}",
-            "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API & MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"policy-sets\",\"active-count\",\"active-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}",
+            "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API/ERS/MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"trusted-certs\",\"policy-sets\",\"authz-profiles\",\"mnt-version\",\"active-count\",\"active-list\",\"auth-failures\",\"auth-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}",
             "{\"name\":\"tul_audit\",\"description\":\"One-shot terminal/JSON network audit: DNS + Netlink path/RPF + non-blocking TCP scan + live TLS cert + SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\"]}}",
             "{\"name\":\"tul_netconf\",\"description\":\"Read-only NETCONF/YANG over SSH (port 830, RFC 6242 1.0/1.1) via libssh2\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"capabilities\",\"get\",\"get-config\"]},\"filter\":{\"type\":\"string\",\"enum\":[\"interfaces\",\"interfaces-state\",\"routing\",\"hostname\",\"ios-interfaces\",\"bgp\",\"ospf\"]}},\"required\":[\"op\"]}}",
             "{\"name\":\"tul_cisco_cli_show\",\"description\":\"Read-only Cisco IOS/IOS-XE SSH show command (port 22, strict allowlist, hostkey SHA-256 pinning, secret redaction)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"enum\":[\"show version\",\"show ip interface brief\",\"show ip route\",\"show bgp summary\",\"show ospf neighbor\",\"show interfaces\",\"show inventory\"]}},\"required\":[\"command\"]}}",
-            "{\"name\":\"tul_cisco_fmc\",\"description\":\"Read-only Cisco Secure FMC REST v1 query (devices, access-policies, network-objects, intrusion-policies, health-alerts)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"server-version\",\"domains\",\"devices\",\"access-policies\",\"network-objects\",\"intrusion-policies\",\"health-alerts\"]}},\"required\":[\"op\"]}}",
+            "{\"name\":\"tul_cisco_fmc\",\"description\":\"Read-only Cisco Secure FMC REST v1 query (devices, access-policies, access-rules, network-objects, intrusion-policies, health-alerts)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"server-version\",\"domains\",\"devices\",\"access-policies\",\"access-rules\",\"network-objects\",\"intrusion-policies\",\"health-alerts\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}",
+            "{\"name\":\"tul_cisco_support\",\"description\":\"Read-only Cisco Support APIs via OAuth2 client_credentials (PSIRT advisories, EoX lifecycle, Bug Search)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"psirt-iosxe\",\"psirt-nxos\",\"psirt-cve\",\"eox-pid\",\"eox-sn\",\"bug-id\",\"bug-iosxe\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\",\"arg\"]}}",
             NULL
         };
         size_t pos = (size_t)snprintf(resp_out, resp_cap,
@@ -431,12 +433,22 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
                 snprintf(out, sizeof(out), "Missing command parameter for tul_cisco_cli_show");
             }
         } else if (strcmp(tool, "tul_cisco_fmc") == 0) {
-            char op[64] = {0};
+            char op[64] = {0}, arg[64] = {0};
             if (extract_json_str(line, "op", op, sizeof(op)) == 0) {
+                (void)extract_json_str(line, "arg", arg, sizeof(arg));
                 long code = 0;
-                rc = tul_fmc_query(op, fmc_auth_hdr, out, sizeof(out), &code);
+                rc = tul_fmc_query(op, arg[0] ? arg : NULL, fmc_auth_hdr, out, sizeof(out), &code);
             } else {
                 snprintf(out, sizeof(out), "Missing op parameter for tul_cisco_fmc");
+            }
+        } else if (strcmp(tool, "tul_cisco_support") == 0) {
+            char op[32] = {0}, arg[64] = {0};
+            if (extract_json_str(line, "op", op, sizeof(op)) == 0 &&
+                extract_json_str(line, "arg", arg, sizeof(arg)) == 0) {
+                long code = 0;
+                rc = tul_support_query(op, arg, out, sizeof(out), &code);
+            } else {
+                snprintf(out, sizeof(out), "Missing op or arg parameter for tul_cisco_support");
             }
         } else {
             snprintf(out, sizeof(out), "Unknown tool: %s", tool);
@@ -591,7 +603,7 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
             http_out, http_cap, 200, "OK", "application/json", NULL,
             "{\"service\":\"tul-netshell\",\"version\":\"2.0.0\","
             "\"transport\":\"streamable-http\",\"endpoint\":\"/mcp\","
-            "\"tools\":17,\"read_only\":true}");
+            "\"tools\":18,\"read_only\":true}");
     }
 
     if (strcmp(path, "/mcp") != 0 && strcmp(path, "/mcp/") != 0) {

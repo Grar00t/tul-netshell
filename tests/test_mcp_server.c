@@ -99,6 +99,7 @@ int main(void)
     assert(strstr(http_resp, "tul_netconf") != NULL);
     assert(strstr(http_resp, "tul_cisco_cli_show") != NULL);
     assert(strstr(http_resp, "tul_cisco_fmc") != NULL);
+    assert(strstr(http_resp, "tul_cisco_support") != NULL);
     unsetenv("TUL_MCP_TOKEN");
 
     /* Trailing-slash /mcp/ compatibility (matches Cisco ISE MCP & Claude Code configs) */

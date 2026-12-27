@@ -1,4 +1,5 @@
 #include "cisco_ise.h"
+#include "cisco_cli_ssh.h"
 #include "tul_util.h"
 
 #include <ctype.h>
@@ -73,6 +74,45 @@ int tul_ise_build_endpoint(const char *op, const char *arg, tul_ise_endpoint_t *
         out->is_heavy = 0;
         snprintf(out->path, sizeof(out->path), "/api/v1/policy/network-access/policy-set");
         snprintf(out->accept, sizeof(out->accept), "application/json");
+        return 0;
+    }
+    if (strcmp(op, "trusted-certs") == 0) {
+        out->is_mnt = 0;
+        out->is_heavy = 0;
+        snprintf(out->path, sizeof(out->path), "/api/v1/certs/trusted-certificate");
+        snprintf(out->accept, sizeof(out->accept), "application/json");
+        return 0;
+    }
+    if (strcmp(op, "authz-profiles") == 0) {
+        out->is_mnt = 0;
+        out->is_heavy = 0;
+        snprintf(out->path, sizeof(out->path), "/ers/config/authorizationprofile");
+        snprintf(out->accept, sizeof(out->accept), "application/json");
+        return 0;
+    }
+    if (strcmp(op, "mnt-version") == 0) {
+        out->is_mnt = 1;
+        out->is_heavy = 0;
+        snprintf(out->path, sizeof(out->path), "/admin/API/mnt/Version");
+        snprintf(out->accept, sizeof(out->accept), "application/xml");
+        return 0;
+    }
+    if (strcmp(op, "auth-failures") == 0) {
+        out->is_mnt = 1;
+        out->is_heavy = 0;
+        snprintf(out->path, sizeof(out->path), "/admin/API/mnt/FailureReasons");
+        snprintf(out->accept, sizeof(out->accept), "application/xml");
+        return 0;
+    }
+    if (strcmp(op, "auth-list") == 0 && arg && arg[0] != '\0') {
+        char norm[32];
+        if (tul_validate_mac(arg, norm, sizeof(norm)) != 0) {
+            return -1;
+        }
+        out->is_mnt = 1;
+        out->is_heavy = 0;
+        snprintf(out->path, sizeof(out->path), "/admin/API/mnt/AuthStatus/MACAddress/%s/0/10/All", norm);
+        snprintf(out->accept, sizeof(out->accept), "application/xml");
         return 0;
     }
     if (strcmp(op, "active-count") == 0) {
@@ -243,8 +283,9 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
     }
 
     const char *ise_ip = getenv("ISE_IP");
-    if (!ise_ip || ise_ip[0] == '\0' || tul_has_shell_metachar(ise_ip)) {
-        snprintf(out, out_cap, "{\"error\":\"ISE_IP is not configured\"}");
+    if (!ise_ip || ise_ip[0] == '\0' || tul_has_shell_metachar(ise_ip) ||
+        strstr(ise_ip, "://") != NULL || strchr(ise_ip, '/') != NULL) {
+        snprintf(out, out_cap, "{\"error\":\"ISE_IP is not configured or invalid (plain host/IP only; HTTPS enforced)\"}");
         return -1;
     }
 
@@ -335,6 +376,10 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L); /* strictly read-only GET */
+#ifdef CURLOPT_PROTOCOLS_STR
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#endif
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 8000L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ise_write_cb);
@@ -368,6 +413,7 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
                  curl_easy_strerror(res));
         return -1;
     }
+    tul_redact_secrets(out);
     if (code < 200L || code >= 300L) {
         char body_snip[256];
         snprintf(body_snip, sizeof(body_snip), "%s", out);

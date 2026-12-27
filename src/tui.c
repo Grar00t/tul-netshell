@@ -3,6 +3,7 @@
 #include "cisco_fmc.h"
 #include "cisco_ise.h"
 #include "cisco_restconf.h"
+#include "cisco_support.h"
 #include "net_probe.h"
 #include "netconf_ssh.h"
 #include "os_bridge.h"
@@ -392,7 +393,11 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
     }
     if (strcmp(argv[0], "fmc") == 0 && argc >= 2) {
         long code = 0;
-        return tul_fmc_query(argv[1], NULL, out, out_cap, &code);
+        return tul_fmc_query(argv[1], (argc >= 3) ? argv[2] : NULL, NULL, out, out_cap, &code);
+    }
+    if (strcmp(argv[0], "support") == 0 && argc >= 3) {
+        long code = 0;
+        return tul_support_query(argv[1], argv[2], out, out_cap, &code);
     }
     if (strcmp(argv[0], "tls") == 0 && argc >= 2) {
         int port = (argc >= 3) ? (int)strtol(argv[2], NULL, 10) : 443;
