@@ -1,4 +1,4 @@
-````markdown
+
 <div align="center">
 
 # tul-netshell
@@ -160,4 +160,3 @@ This tool is read-only by design. Do not use it with production credentials outs
 
 - **Userspace sources:** MIT (see [`LICENSE`](LICENSE)).
 - **Kernel XDP source (`ebpf/tul_xdp_drop.c`):** `Dual BSD/GPL`, a GPL-compatible license declaration for the Linux BPF verifier.
-````
