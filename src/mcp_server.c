@@ -1,4 +1,6 @@
 #include "mcp_server.h"
+#include "cisco_cli_ssh.h"
+#include "cisco_fmc.h"
 #include "cisco_ise.h"
 #include "cisco_restconf.h"
 #include "net_probe.h"
@@ -114,7 +116,7 @@ static void format_tool_result(const char *id_json, const char *payload_text,
 }
 
 static int handle_line_internal(const char *line, const char *bearer_tok,
-                                const char *ise_auth_hdr,
+                                const char *ise_auth_hdr, const char *fmc_auth_hdr,
                                 char *resp_out, size_t resp_cap, int *out_unauth)
 {
     if (out_unauth) {
@@ -165,25 +167,37 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
     }
 
     if (strcmp(method, "tools/list") == 0) {
-        snprintf(resp_out, resp_cap,
-                 "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":["
-                 "{\"name\":\"tul_interfaces\",\"description\":\"Read Linux interfaces and RX/TX counters (read-only)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                 "{\"name\":\"tul_routes\",\"description\":\"Read Linux IPv4 routing table\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                 "{\"name\":\"tul_sockets\",\"description\":\"Read active TCP and UDP sockets\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                 "{\"name\":\"tul_arp\",\"description\":\"Read Linux ARP neighbor table\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                 "{\"name\":\"tul_nat_probe\",\"description\":\"Probe UPnP SSDP and CGNAT with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"check_ext\":{\"type\":\"integer\"}}}},"
-                 "{\"name\":\"tul_cisco_restconf\",\"description\":\"GET-only Cisco IOS-XE RESTCONF query (RFC 8040)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"resource\":{\"type\":\"string\"},\"arg\":{\"type\":\"string\"}},\"required\":[\"resource\"]}},"
-                 "{\"name\":\"tul_net_calc\",\"description\":\"CIDR, JA4, S-RTBH, and BGP FlowSpec previews\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"}},\"required\":[\"op\",\"target\"]}},"
-                 "{\"name\":\"tul_port_scan\",\"description\":\"Bounded non-blocking TCP port and banner scanner with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\",\"ports\"]}},"
-                 "{\"name\":\"tul_path_diagnose\",\"description\":\"One-Shot Root Cause path correlation: Netlink route + RPF + optional IOS-XE RESTCONF\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"cisco_resource\":{\"type\":\"string\"}},\"required\":[\"target\"]}},"
-                 "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}},"
-                 "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}},"
-                 "{\"name\":\"tul_tls_inspect\",\"description\":\"Live read-only TLS/X.509 certificate inspector (Subject, Issuer, expiry, chain) with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"},\"verify\":{\"type\":\"integer\"}},\"required\":[\"host\"]}},"
-                 "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API & MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"policy-sets\",\"active-count\",\"active-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}},"
-                 "{\"name\":\"tul_audit\",\"description\":\"One-shot terminal/JSON network audit: DNS + Netlink path/RPF + non-blocking TCP scan + live TLS cert + SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\"]}},"
-                 "{\"name\":\"tul_netconf\",\"description\":\"Read-only NETCONF/YANG over SSH (port 830, RFC 6242 1.0/1.1) via libssh2\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"capabilities\",\"get\",\"get-config\"]},\"filter\":{\"type\":\"string\",\"enum\":[\"interfaces\",\"interfaces-state\",\"routing\",\"hostname\",\"ios-interfaces\",\"bgp\",\"ospf\"]}},\"required\":[\"op\"]}}"
-                 "]}}",
-                 id_json);
+        static const char *const k_tools[] = {
+            "{\"name\":\"tul_interfaces\",\"description\":\"Read Linux interfaces and RX/TX counters (read-only)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+            "{\"name\":\"tul_routes\",\"description\":\"Read Linux IPv4 routing table\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+            "{\"name\":\"tul_sockets\",\"description\":\"Read active TCP and UDP sockets\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+            "{\"name\":\"tul_arp\",\"description\":\"Read Linux ARP neighbor table\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+            "{\"name\":\"tul_nat_probe\",\"description\":\"Probe UPnP SSDP and CGNAT with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"check_ext\":{\"type\":\"integer\"}}}}",
+            "{\"name\":\"tul_cisco_restconf\",\"description\":\"GET-only Cisco IOS-XE RESTCONF query (RFC 8040)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"resource\":{\"type\":\"string\"},\"arg\":{\"type\":\"string\"}},\"required\":[\"resource\"]}}",
+            "{\"name\":\"tul_net_calc\",\"description\":\"CIDR, JA4, S-RTBH, and BGP FlowSpec previews\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"}},\"required\":[\"op\",\"target\"]}}",
+            "{\"name\":\"tul_port_scan\",\"description\":\"Bounded non-blocking TCP port and banner scanner with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\",\"ports\"]}}",
+            "{\"name\":\"tul_path_diagnose\",\"description\":\"One-Shot Root Cause path correlation: Netlink route + RPF + optional IOS-XE RESTCONF\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"cisco_resource\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
+            "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}}",
+            "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}}",
+            "{\"name\":\"tul_tls_inspect\",\"description\":\"Live read-only TLS/X.509 certificate inspector (Subject, Issuer, expiry, chain) with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"},\"verify\":{\"type\":\"integer\"}},\"required\":[\"host\"]}}",
+            "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API & MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"policy-sets\",\"active-count\",\"active-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}",
+            "{\"name\":\"tul_audit\",\"description\":\"One-shot terminal/JSON network audit: DNS + Netlink path/RPF + non-blocking TCP scan + live TLS cert + SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\"]}}",
+            "{\"name\":\"tul_netconf\",\"description\":\"Read-only NETCONF/YANG over SSH (port 830, RFC 6242 1.0/1.1) via libssh2\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"capabilities\",\"get\",\"get-config\"]},\"filter\":{\"type\":\"string\",\"enum\":[\"interfaces\",\"interfaces-state\",\"routing\",\"hostname\",\"ios-interfaces\",\"bgp\",\"ospf\"]}},\"required\":[\"op\"]}}",
+            "{\"name\":\"tul_cisco_cli_show\",\"description\":\"Read-only Cisco IOS/IOS-XE SSH show command (port 22, strict allowlist, hostkey SHA-256 pinning, secret redaction)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"enum\":[\"show version\",\"show ip interface brief\",\"show ip route\",\"show bgp summary\",\"show ospf neighbor\",\"show interfaces\",\"show inventory\"]}},\"required\":[\"command\"]}}",
+            "{\"name\":\"tul_cisco_fmc\",\"description\":\"Read-only Cisco Secure FMC REST v1 query (devices, access-policies, network-objects, intrusion-policies, health-alerts)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"server-version\",\"domains\",\"devices\",\"access-policies\",\"network-objects\",\"intrusion-policies\",\"health-alerts\"]}},\"required\":[\"op\"]}}",
+            NULL
+        };
+        size_t pos = (size_t)snprintf(resp_out, resp_cap,
+                                      "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[",
+                                      id_json);
+        for (int i = 0; k_tools[i] != NULL && pos + 8U < resp_cap; ++i) {
+            int n = snprintf(resp_out + pos, resp_cap - pos, "%s%s", i ? "," : "", k_tools[i]);
+            if (n < 0 || (size_t)n >= resp_cap - pos) {
+                break;
+            }
+            pos += (size_t)n;
+        }
+        snprintf(resp_out + pos, resp_cap - pos, "]}}");
         return 0;
     }
 
@@ -409,6 +423,21 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
             } else {
                 snprintf(out, sizeof(out), "Missing op parameter for tul_netconf");
             }
+        } else if (strcmp(tool, "tul_cisco_cli_show") == 0) {
+            char cmd[128] = {0};
+            if (extract_json_str(line, "command", cmd, sizeof(cmd)) == 0) {
+                rc = tul_cisco_cli_show(cmd, out, sizeof(out));
+            } else {
+                snprintf(out, sizeof(out), "Missing command parameter for tul_cisco_cli_show");
+            }
+        } else if (strcmp(tool, "tul_cisco_fmc") == 0) {
+            char op[64] = {0};
+            if (extract_json_str(line, "op", op, sizeof(op)) == 0) {
+                long code = 0;
+                rc = tul_fmc_query(op, fmc_auth_hdr, out, sizeof(out), &code);
+            } else {
+                snprintf(out, sizeof(out), "Missing op parameter for tul_cisco_fmc");
+            }
         } else {
             snprintf(out, sizeof(out), "Unknown tool: %s", tool);
         }
@@ -425,7 +454,7 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
 
 int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
 {
-    return handle_line_internal(line, NULL, NULL, resp_out, resp_cap, NULL);
+    return handle_line_internal(line, NULL, NULL, NULL, resp_out, resp_cap, NULL);
 }
 
 int tul_mcp_serve_stdio(void)
@@ -507,7 +536,7 @@ static int write_http_response(char *out, size_t cap, int status, const char *re
         "%s%s%s"
         "Access-Control-Allow-Origin: *\r\n"
         "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization, X-ISE-Authorization\r\n"
+        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization, X-ISE-Authorization, X-FMC-Authorization\r\n"
         "Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version\r\n"
         "\r\n"
         "%s",
@@ -562,7 +591,7 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
             http_out, http_cap, 200, "OK", "application/json", NULL,
             "{\"service\":\"tul-netshell\",\"version\":\"2.0.0\","
             "\"transport\":\"streamable-http\",\"endpoint\":\"/mcp\","
-            "\"tools\":15,\"read_only\":true}");
+            "\"tools\":17,\"read_only\":true}");
     }
 
     if (strcmp(path, "/mcp") != 0 && strcmp(path, "/mcp/") != 0) {
@@ -633,6 +662,13 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
         ise_auth_ptr = ise_auth;
     }
 
+    char fmc_auth[320] = {0};
+    const char *fmc_auth_ptr = NULL;
+    if (parse_http_header_val(raw_req, hdr_len, "X-FMC-Authorization", fmc_auth, sizeof(fmc_auth)) == 0 &&
+        fmc_auth[0] != '\0') {
+        fmc_auth_ptr = fmc_auth;
+    }
+
     char *rpc_resp = (char *)malloc(16384U);
     if (!rpc_resp) {
         free(json_body);
@@ -640,7 +676,7 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
     }
     rpc_resp[0] = '\0';
     int unauth = 0;
-    int rc = handle_line_internal(json_body, bearer, ise_auth_ptr, rpc_resp, 16384U, &unauth);
+    int rc = handle_line_internal(json_body, bearer, ise_auth_ptr, fmc_auth_ptr, rpc_resp, 16384U, &unauth);
     free(json_body);
 
     int out_n = -1;

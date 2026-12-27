@@ -1,4 +1,6 @@
 #include "tui.h"
+#include "cisco_cli_ssh.h"
+#include "cisco_fmc.h"
 #include "cisco_ise.h"
 #include "cisco_restconf.h"
 #include "net_probe.h"
@@ -378,6 +380,19 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
     }
     if (strcmp(argv[0], "netconf") == 0 && argc >= 2) {
         return tul_netconf_query(argv[1], (argc >= 3) ? argv[2] : NULL, out, out_cap);
+    }
+    if (strcmp(argv[0], "cli-show") == 0 && argc >= 2) {
+        char joined[128];
+        size_t pos = 0U;
+        for (int i = 1; i < argc && pos + 2U < sizeof(joined); ++i) {
+            pos += (size_t)snprintf(joined + pos, sizeof(joined) - pos,
+                                    "%s%s", (i > 1) ? " " : "", argv[i]);
+        }
+        return tul_cisco_cli_show(joined, out, out_cap);
+    }
+    if (strcmp(argv[0], "fmc") == 0 && argc >= 2) {
+        long code = 0;
+        return tul_fmc_query(argv[1], NULL, out, out_cap, &code);
     }
     if (strcmp(argv[0], "tls") == 0 && argc >= 2) {
         int port = (argc >= 3) ? (int)strtol(argv[2], NULL, 10) : 443;

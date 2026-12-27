@@ -18,6 +18,8 @@ CORE_SRCS := \
 	src/net_probe.c \
 	src/cisco_restconf.c \
 	src/cisco_ise.c \
+	src/cisco_cli_ssh.c \
+	src/cisco_fmc.c \
 	src/netconf_ssh.c \
 	src/tul_util.c \
 	src/mcp_server.c
@@ -31,6 +33,8 @@ TEST_SRCS := \
 	tests/test_net_probe.c \
 	tests/test_tul_util.c \
 	tests/test_cisco_ise.c \
+	tests/test_cisco_cli_ssh.c \
+	tests/test_cisco_fmc.c \
 	tests/test_netconf_ssh.c \
 	tests/test_mcp_server.c
 
