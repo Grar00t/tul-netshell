@@ -1,4 +1,5 @@
 #include "mcp_server.h"
+#include "cisco_ise.h"
 #include "cisco_restconf.h"
 #include "net_probe.h"
 #include "os_bridge.h"
@@ -112,6 +113,7 @@ static void format_tool_result(const char *id_json, const char *payload_text,
 }
 
 static int handle_line_internal(const char *line, const char *bearer_tok,
+                                const char *ise_auth_hdr,
                                 char *resp_out, size_t resp_cap, int *out_unauth)
 {
     if (out_unauth) {
@@ -174,7 +176,9 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
                  "{\"name\":\"tul_port_scan\",\"description\":\"Bounded non-blocking TCP port and banner scanner with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\",\"ports\"]}},"
                  "{\"name\":\"tul_path_diagnose\",\"description\":\"One-Shot Root Cause path correlation: Netlink route + RPF + optional IOS-XE RESTCONF\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"cisco_resource\":{\"type\":\"string\"}},\"required\":[\"target\"]}},"
                  "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}},"
-                 "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}}"
+                 "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}},"
+                 "{\"name\":\"tul_tls_inspect\",\"description\":\"Live read-only TLS/X.509 certificate inspector (Subject, Issuer, expiry, chain) with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"},\"verify\":{\"type\":\"integer\"}},\"required\":[\"host\"]}},"
+                 "{\"name\":\"tul_cisco_ise\",\"description\":\"Read-only Cisco ISE Open API & MnT query with mTLS/per-user auth and MnT circuit breaker\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"deployment-nodes\",\"certificates\",\"policy-sets\",\"active-count\",\"active-list\",\"session-by-mac\",\"session-by-ip\",\"session-by-user\"]},\"arg\":{\"type\":\"string\"}},\"required\":[\"op\"]}}"
                  "]}}",
                  id_json);
         return 0;
@@ -364,6 +368,26 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
             if (rc != 0) {
                 snprintf(out, sizeof(out), "DNS lookup failed");
             }
+        } else if (strcmp(tool, "tul_tls_inspect") == 0) {
+            char host[256] = {0};
+            int port = 443;
+            int verify = 1;
+            (void)extract_json_int(line, "port", &port);
+            (void)extract_json_int(line, "verify", &verify);
+            if (extract_json_str(line, "host", host, sizeof(host)) == 0) {
+                rc = tul_probe_tls_cert(host, port, verify != 0, out, sizeof(out));
+            } else {
+                snprintf(out, sizeof(out), "Missing host parameter");
+            }
+        } else if (strcmp(tool, "tul_cisco_ise") == 0) {
+            char op[64] = {0}, arg[128] = {0};
+            if (extract_json_str(line, "op", op, sizeof(op)) == 0) {
+                (void)extract_json_str(line, "arg", arg, sizeof(arg));
+                long code = 0;
+                rc = tul_ise_query(op, arg[0] ? arg : NULL, ise_auth_hdr, out, sizeof(out), &code);
+            } else {
+                snprintf(out, sizeof(out), "Missing op parameter for tul_cisco_ise");
+            }
         } else {
             snprintf(out, sizeof(out), "Unknown tool: %s", tool);
         }
@@ -380,7 +404,7 @@ static int handle_line_internal(const char *line, const char *bearer_tok,
 
 int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
 {
-    return handle_line_internal(line, NULL, resp_out, resp_cap, NULL);
+    return handle_line_internal(line, NULL, NULL, resp_out, resp_cap, NULL);
 }
 
 int tul_mcp_serve_stdio(void)
@@ -462,7 +486,7 @@ static int write_http_response(char *out, size_t cap, int status, const char *re
         "%s%s%s"
         "Access-Control-Allow-Origin: *\r\n"
         "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization\r\n"
+        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization, X-ISE-Authorization\r\n"
         "Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version\r\n"
         "\r\n"
         "%s",
@@ -517,10 +541,10 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
             http_out, http_cap, 200, "OK", "application/json", NULL,
             "{\"service\":\"tul-netshell\",\"version\":\"2.0.0\","
             "\"transport\":\"streamable-http\",\"endpoint\":\"/mcp\","
-            "\"tools\":11,\"read_only\":true}");
+            "\"tools\":13,\"read_only\":true}");
     }
 
-    if (strcmp(path, "/mcp") != 0) {
+    if (strcmp(path, "/mcp") != 0 && strcmp(path, "/mcp/") != 0) {
         return write_http_response(http_out, http_cap, 404, "Not Found",
                                    "application/json", NULL, "{\"error\":\"not found; use /mcp\"}");
     }
@@ -576,6 +600,18 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
         }
     }
 
+    /* Optional per-user Cisco ISE credential header (never logged or stored) */
+    const char *ise_hdr_name = getenv("ISE_CREDENTIAL_HEADER_NAME");
+    if (!ise_hdr_name || ise_hdr_name[0] == '\0') {
+        ise_hdr_name = "X-ISE-Authorization";
+    }
+    char ise_auth[320] = {0};
+    const char *ise_auth_ptr = NULL;
+    if (parse_http_header_val(raw_req, hdr_len, ise_hdr_name, ise_auth, sizeof(ise_auth)) == 0 &&
+        ise_auth[0] != '\0') {
+        ise_auth_ptr = ise_auth;
+    }
+
     char *rpc_resp = (char *)malloc(16384U);
     if (!rpc_resp) {
         free(json_body);
@@ -583,7 +619,7 @@ int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, siz
     }
     rpc_resp[0] = '\0';
     int unauth = 0;
-    int rc = handle_line_internal(json_body, bearer, rpc_resp, 16384U, &unauth);
+    int rc = handle_line_internal(json_body, bearer, ise_auth_ptr, rpc_resp, 16384U, &unauth);
     free(json_body);
 
     int out_n = -1;

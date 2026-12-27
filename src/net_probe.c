@@ -440,3 +440,102 @@ int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_
     return 0;
 }
 
+static size_t discard_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    (void)ptr;
+    (void)userdata;
+    return size * nmemb;
+}
+
+static void extract_cert_field(const struct curl_slist *slist, const char *prefix,
+                               char *dst, size_t cap)
+{
+    size_t plen = strlen(prefix);
+    for (const struct curl_slist *it = slist; it != NULL; it = it->next) {
+        if (it->data && strncmp(it->data, prefix, plen) == 0) {
+            snprintf(dst, cap, "%s", it->data + plen);
+            return;
+        }
+    }
+}
+
+int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, size_t out_cap)
+{
+    if (!host || host[0] == '\0' || port < 1 || port > 65535 || !out || out_cap < 256U) {
+        return -1;
+    }
+    if (tul_has_shell_metachar(host) || strchr(host, '/') != NULL) {
+        snprintf(out, out_cap, "{\"error\":\"invalid hostname for TLS inspect\"}");
+        return -1;
+    }
+
+    char url[320];
+    snprintf(url, sizeof(url), "https://%s:%d/", host, port);
+
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        snprintf(out, out_cap, "{\"error\":\"libcurl init failed\"}");
+        return -1;
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(curl, CURLOPT_CERTINFO, 1L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, discard_write_cb);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify_peer ? 1L : 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify_peer ? 2L : 0L);
+
+    CURLcode res = curl_easy_perform(curl);
+
+    char subject[256] = "";
+    char issuer[256] = "";
+    char start_dt[64] = "";
+    char expire_dt[64] = "";
+    char sig_alg[64] = "";
+    int chain_len = 0;
+
+    struct curl_certinfo *ci = NULL;
+    if (curl_easy_getinfo(curl, CURLINFO_CERTINFO, &ci) == CURLE_OK && ci && ci->num_of_certs > 0) {
+        chain_len = ci->num_of_certs;
+        extract_cert_field(ci->certinfo[0], "Subject:", subject, sizeof(subject));
+        extract_cert_field(ci->certinfo[0], "Issuer:", issuer, sizeof(issuer));
+        extract_cert_field(ci->certinfo[0], "Start date:", start_dt, sizeof(start_dt));
+        extract_cert_field(ci->certinfo[0], "Expire date:", expire_dt, sizeof(expire_dt));
+        extract_cert_field(ci->certinfo[0], "Signature Algorithm:", sig_alg, sizeof(sig_alg));
+    }
+
+    long verify_res = -1;
+    (void)curl_easy_getinfo(curl, CURLINFO_SSL_VERIFYRESULT, &verify_res);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK && chain_len == 0) {
+        char esc_err[256];
+        tul_json_escape(curl_easy_strerror(res), esc_err, sizeof(esc_err));
+        snprintf(out, out_cap, "{\"error\":\"TLS handshake failed: %s\"}", esc_err);
+        return -1;
+    }
+
+    char e_host[300], e_sub[512], e_iss[512], e_st[128], e_ex[128], e_alg[128];
+    tul_json_escape(host, e_host, sizeof(e_host));
+    tul_json_escape(subject, e_sub, sizeof(e_sub));
+    tul_json_escape(issuer, e_iss, sizeof(e_iss));
+    tul_json_escape(start_dt, e_st, sizeof(e_st));
+    tul_json_escape(expire_dt, e_ex, sizeof(e_ex));
+    tul_json_escape(sig_alg, e_alg, sizeof(e_alg));
+
+    char raw[768];
+    snprintf(raw, sizeof(raw), "%s:%d|%s|%s|%s|%s", host, port, subject, issuer, start_dt, expire_dt);
+    char sha[65];
+    tul_sha256_hex((const uint8_t *)raw, strlen(raw), sha);
+
+    snprintf(out, out_cap,
+             "{\"host\":\"%s\",\"port\":%d,\"chain_len\":%d,\"tls_verified\":%s,"
+             "\"subject\":\"%s\",\"issuer\":\"%s\",\"not_before\":\"%s\","
+             "\"not_after\":\"%s\",\"sig_alg\":\"%s\",\"sha256\":\"%s\"}",
+             e_host, port, chain_len,
+             (res == CURLE_OK && verify_peer && verify_res == 0L) ? "true" : "false",
+             e_sub, e_iss, e_st, e_ex, e_alg, sha);
+    return 0;
+}
+

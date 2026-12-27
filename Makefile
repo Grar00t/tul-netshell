@@ -17,6 +17,7 @@ CORE_SRCS := \
 	src/os_bridge.c \
 	src/net_probe.c \
 	src/cisco_restconf.c \
+	src/cisco_ise.c \
 	src/tul_util.c \
 	src/mcp_server.c
 
@@ -28,6 +29,7 @@ TEST_SRCS := \
 	tests/test_os_bridge.c \
 	tests/test_net_probe.c \
 	tests/test_tul_util.c \
+	tests/test_cisco_ise.c \
 	tests/test_mcp_server.c
 
 TEST_BINS := $(patsubst tests/%.c,$(BUILD)/%,$(TEST_SRCS))

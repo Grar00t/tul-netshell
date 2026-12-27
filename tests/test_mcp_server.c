@@ -93,7 +93,23 @@ int main(void)
     assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
     assert(strstr(http_resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(http_resp, "tul_dns_lookup") != NULL);
+    assert(strstr(http_resp, "tul_tls_inspect") != NULL);
+    assert(strstr(http_resp, "tul_cisco_ise") != NULL);
     unsetenv("TUL_MCP_TOKEN");
+
+    /* Trailing-slash /mcp/ compatibility (matches Cisco ISE MCP & Claude Code configs) */
+    snprintf(req_post, sizeof(req_post),
+             "POST /mcp/ HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nContent-Length: %zu\r\n\r\n%s",
+             strlen(init_body), init_body);
+    assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 200 OK") != NULL);
+
+    /* Unconfigured tul_cisco_ise returns honest error (no mocks) */
+    unsetenv("ISE_IP");
+    const char *ise_body = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_cisco_ise\",\"arguments\":{\"op\":\"deployment-nodes\"}}}";
+    assert(tul_mcp_handle_line(ise_body, resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "ISE_IP") != NULL);
 
     printf("test_mcp_server: OK\n");
     return 0;
