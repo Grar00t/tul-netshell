@@ -1,13 +1,15 @@
-CC       ?= cc
-CLANG    ?= clang
-CFLAGS   := -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Isrc
+CC ?= cc
+CLANG ?= clang
+
+CFLAGS := -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Isrc
 SANFLAGS := -std=c99 -O1 -g -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Isrc \
-            -fsanitize=address,undefined -fno-sanitize-recover=all
-LDFLAGS  := $(shell pkg-config --libs libcurl 2>/dev/null || echo -lcurl)
+	-fsanitize=address,undefined -fno-sanitize-recover=all
+
+LDFLAGS := $(shell pkg-config --libs libcurl 2>/dev/null || echo -lcurl)
 CURL_INC := $(shell pkg-config --cflags libcurl 2>/dev/null)
 
-BUILD    := build
-BIN      := $(BUILD)/tul-netshell
+BUILD := build
+BIN := $(BUILD)/tul-netshell
 
 CORE_SRCS := \
 	src/tui.c \
@@ -19,7 +21,7 @@ CORE_SRCS := \
 	src/mcp_server.c
 
 CORE_OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRCS))
-MAIN_OBJ  := $(BUILD)/main.o
+MAIN_OBJ := $(BUILD)/main.o
 
 TEST_SRCS := \
 	tests/test_tui.c \
@@ -62,3 +64,4 @@ san: | $(BUILD)
 
 clean:
 	rm -rf $(BUILD)
+

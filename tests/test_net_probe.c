@@ -1,55 +1,47 @@
+#include "net_probe.h"
+
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
-
-#include "cisco_restconf.h"
-#include "net_probe.h"
+#include <sys/socket.h>
+#include <unistd.h>
 
 int main(void)
 {
-    /* MiniUPnPd XML parser test (non-standard /uexma/ctl/IPConn controlURL) */
-    const char *xml =
-        "<?xml version=\"1.0\"?><root><device><deviceList><device><serviceList>"
-        "<service><serviceType>urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1</serviceType>"
-        "<controlURL>/uexma/ctl/CmnIfCfg</controlURL></service>"
-        "<service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>"
-        "<controlURL>/uexma/ctl/IPConn</controlURL></service>"
-        "</serviceList></device></deviceList></device></root>";
-    tul_upnp_service_t svcs[4];
-    size_t n = tul_parse_upnp_xml(xml, "http://192.168.0.1:1900/uexma/rootDesc.xml", svcs, 4U);
-    assert(n == 1U);
-    assert(strcmp(svcs[0].host, "192.168.0.1") == 0);
-    assert(svcs[0].port == 1900);
-    assert(strcmp(svcs[0].control_url, "http://192.168.0.1:1900/uexma/ctl/IPConn") == 0);
-    assert(strcmp(svcs[0].service_urn, "urn:schemas-upnp-org:service:WANIPConnection:1") == 0);
+    uint16_t parsed[TUL_MAX_SCAN_PORTS];
+    int count = 0;
+    assert(tul_parse_port_list("22,53,80,443", parsed, TUL_MAX_SCAN_PORTS, &count) == 0);
+    assert(count == 4);
+    assert(tul_parse_port_list("99999", parsed, TUL_MAX_SCAN_PORTS, &count) != 0);
 
-    /* Negative controls: malformed XML / bad URL / non-WAN service */
-    assert(tul_parse_upnp_xml("<service><broken", "http://192.168.0.1:1900/x.xml", svcs, 4U) == 0U);
-    assert(tul_parse_upnp_xml(xml, "file:///etc/passwd", svcs, 4U) == 0U);
-    assert(tul_parse_upnp_xml("", "http://192.168.0.1:1900/x.xml", svcs, 4U) == 0U);
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(lfd >= 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = 0;
+    assert(bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    assert(listen(lfd, 4) == 0);
+    socklen_t slen = sizeof(sa);
+    assert(getsockname(lfd, (struct sockaddr *)&sa, &slen) == 0);
+    uint16_t open_port = ntohs(sa.sin_port);
 
-    /* Cisco RESTCONF read-only allowlist & RFC 8040 multi-key static route path */
-    assert(tul_cisco_resource_path("interfaces") != NULL);
-    assert(tul_cisco_resource_path("interfaces-oper") != NULL);
-    assert(tul_cisco_resource_path("routes") != NULL);
-    assert(tul_cisco_resource_path("static-routes") != NULL);
-    assert(tul_cisco_resource_path("hostname") != NULL);
-    assert(tul_cisco_resource_path("reload") == NULL);
-    assert(tul_cisco_resource_path("../operations/cisco-ia:save-config") == NULL);
+    uint16_t scan_ports[1] = { open_port };
+    tul_scan_report_t rep;
+    assert(tul_tcp_scan("127.0.0.1", scan_ports, 1, 500, 4, &rep) == 0);
+    assert(rep.open_count == 1);
+    assert(rep.results[0].state == TUL_PORT_OPEN);
+    assert(strlen(rep.sha256) == 64);
 
-    char rpath[256];
-    assert(tul_cisco_static_route_path("203.0.113.5/24", NULL, rpath, sizeof(rpath)) == 0);
-    assert(strcmp(rpath, "/restconf/data/Cisco-IOS-XE-native:native/ip/route/ip-route-interface-forwarding-list=203.0.113.0,255.255.255.0") == 0);
-    assert(tul_cisco_static_route_path("192.0.2.1", "255.255.255.255", rpath, sizeof(rpath)) == 0);
-    assert(strcmp(rpath, "/restconf/data/Cisco-IOS-XE-native:native/ip/route/ip-route-interface-forwarding-list=192.0.2.1,255.255.255.255") == 0);
-    assert(tul_cisco_static_route_path("203.0.113.0/99", NULL, rpath, sizeof(rpath)) != 0);
-    assert(tul_cisco_static_route_path("203.0.113.0;reload", "255.255.255.0", rpath, sizeof(rpath)) != 0);
+    char jout[1024];
+    assert(tul_format_scan_report(&rep, jout, sizeof(jout), 1) == 0);
+    assert(strstr(jout, "\"state\":\"open\"") != NULL);
 
-    char buf[256];
-    assert(tul_cisco_restconf_get("http://192.168.0.1/restconf/data/x", buf, sizeof(buf)) != 0);
-    assert(tul_cisco_restconf_get("https://192.168.0.1/restconf/operations/reload", buf, sizeof(buf)) != 0);
-    assert(tul_cisco_restconf_get("https://192.168.0.1/restconf/data/../operations/x", buf, sizeof(buf)) != 0);
-
-    puts("TEST_NET_PROBE=PASS");
+    close(lfd);
+    printf("test_net_probe: OK\n");
     return 0;
 }
+

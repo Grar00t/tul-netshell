@@ -5,8 +5,10 @@
  * edge hosts by dropping packets matching configured IPv4 prefixes at XDP wire
  * speed and counting XDP_PASS / XDP_DROP in a per-CPU array map.
  *
- * Build: clang -O2 -g -target bpf -Wall -Wextra -Werror -c ebpf/tul_xdp_drop.c -o build/tul_xdp_drop.o
+ * Build:
+ *   clang -O2 -g -target bpf -Wall -Wextra -Werror -c ebpf/tul_xdp_drop.c -o build/tul_xdp_drop.o
  */
+
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
@@ -48,6 +50,7 @@ int tul_xdp_prefix_filter(struct xdp_md *ctx)
 {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
+
     __u32 stat_key = 0;
     struct tul_xdp_stats *st = bpf_map_lookup_elem(&tul_stats, &stat_key);
 
@@ -59,8 +62,8 @@ int tul_xdp_prefix_filter(struct xdp_md *ctx)
     __u16 proto = bpf_ntohs(eth->h_proto);
     void *nh = (void *)(eth + 1);
 
-    /* Unwrap up to two 802.1Q / QinQ VLAN tags. */
-    #pragma unroll
+    /* Unwrap up to two 802.1Q / QinQ VLAN headers. */
+#pragma unroll
     for (int i = 0; i < 2; ++i) {
         if (proto == ETH_P_8021Q || proto == ETH_P_8021AD) {
             struct vlan_hdr *vh = nh;
@@ -84,6 +87,7 @@ int tul_xdp_prefix_filter(struct xdp_md *ctx)
 
     struct tul_lpm_v4_key key;
     key.prefixlen = 32;
+
     key.addr = ip->saddr;
     if (bpf_map_lookup_elem(&tul_drop_prefixes, &key) != (void *)0) {
         if (st) st->dropped++;
@@ -101,3 +105,4 @@ int tul_xdp_prefix_filter(struct xdp_md *ctx)
 }
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
+

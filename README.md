@@ -1,6 +1,6 @@
 # tul-netshell
 
-Read-only network diagnostics for Linux, in C99. One ∼87 KB binary: terminal UI, one-shot CLI, and MCP `stdio` server.
+Read-only network diagnostics, Netlink path correlation, non-blocking port scanning, offline ACL auditing, Cisco IOS-XE RESTCONF telemetry, and MCP `stdio` server in pure **C99** (~87 KB binary on Linux x86-64).
 
 ![C99](docs/badges/c99.svg)
 ![Linux x86-64](docs/badges/linux-x86-64.svg)
@@ -12,24 +12,26 @@ Read-only network diagnostics for Linux, in C99. One ∼87 KB binary: terminal U
 
 ![tul-netshell showing a BGP FlowSpec config preview](docs/badges/terminal.svg)
 
-- Reads interfaces, routes, sockets, and ARP from `/proc` and `getifaddrs()`. It never spawns a shell.
-- Finds UPnP gateways and detects double NAT and CGNAT.
-- Queries Cisco IOS-XE over RESTCONF with `GET` only.
-- Generates RTBH and FlowSpec config previews without sending them to a device.
-- Includes an optional XDP filter that drops IPv4 prefixes in the kernel.
+- **Zero heavy runtimes:** No Python, no Node.js, no `popen()`, no child shell processes.
+- **Direct kernel telemetry:** Reads `/proc/net/*`, `getifaddrs()`, and `AF_NETLINK` (`NETLINK_ROUTE`).
+- **Non-blocking port & banner scanner:** Bounded concurrency using `SOCK_NONBLOCK`, `poll()`, and `SO_ERROR` with RTT measurement and FIPS 180-4 SHA-256 receipts.
+- **One-Shot Path Diagnostics:** Correlates local kernel route lookup, RPF asymmetric-routing sanity check, and optional Cisco IOS-XE RESTCONF operational state.
+- **Offline ACL & Mitigation Auditor:** Detects shadowed rules, broad `0.0.0.0/0` permits, and simulates 5-tuple First-Match verdicts; generates S-RTBH (RFC 5635) and BGP FlowSpec (RFC 8955) config previews without pushing to devices.
+- **MCP `stdio` server (`--mcp`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) exposing 10 strictly read-only tools with optional constant-time `TUL_MCP_TOKEN` auth gating.
 
 [Build](#build) · [Terminal UI](#terminal-ui) · [Commands](#commands) · [Cisco IOS-XE](#cisco-ios-xe) · [MCP server](#mcp-server) · [XDP filter](#xdp-filter) · [Source layout](#source-layout) · [Limits](#limits)
 
 ## Build
 
-You need a C99 compiler and `libcurl` development headers.
+Requires a C99 compiler and `libcurl` development headers (`clang` and `libbpf-dev` optional for XDP).
 
 ```bash
 git clone https://github.com/Grar00t/tul-netshell
 cd tul-netshell
 make        # build/tul-netshell
 make test   # unit tests
-make san    # tests under ASan and UBSan
+make san    # unit tests under ASan and UBSan
+make xdp    # build/tul_xdp_drop.o
 ```
 
 ## Terminal UI
@@ -55,45 +57,21 @@ Run one command and exit with `--cmd`. Add `--json` for JSON output.
 
 | Command | Result |
 |---|---|
-| `summary` | Host, OS, user, primary interface, gateway |
-| `ifaces`, `sockets`, `routes`, `arp` | Live kernel tables |
-| `nat [host] [ext]` | UPnP gateway and double-NAT check |
+| `summary` | Host, OS, user, primary interface, default gateway |
+| `ifaces`, `sockets`, `routes`, `arp` | Live Linux kernel tables |
+| `scan <ip> <ports> [timeout_ms]` | Non-blocking TCP scan (e.g. `22,53,80,443`) + banner + SHA-256 |
+| `path <ip>` | Netlink/`/proc` route lookup + RPF sanity check |
+| `acl-check <src> <dst> <proto> <port> <rules>` | Offline First-Match 5-tuple dry-run & shadow audit |
+| `nat [host] [ext]` | SSDP/UPnP gateway discovery, double-NAT & CGNAT check |
 | `dns <hostname>` | DNS A lookup with latency |
-| `port <host> <port>` | TCP connect test with latency |
-| `cidr <ip/prefix>` | Netmask, Cisco wildcard, host range |
+| `port <host> <port>` | Single TCP connect test with latency |
+| `cidr <ip/prefix>` | Netmask, Cisco wildcard, usable range, RFC scope |
 | `mac <addr>` | Validate an IEEE or Cisco MAC address |
 | `ja4 <fingerprint>` | Decode a JA4 TLS fingerprint |
 | `b64 <text>` | Base64 encode |
 | `rtbh <ip/prefix> [community]` | IOS-XE S-RTBH preview (RFC 5635) |
 | `flowspec <cidr> [proto] [port]` | IOS-XE BGP FlowSpec preview (RFC 8955) |
-| `cisco <resource>` | RESTCONF query, see [Cisco IOS-XE](#cisco-ios-xe) |
-
-```console
-$ ./build/tul-netshell --cmd "cidr 192.168.0.139/24"
-CIDR:          192.168.0.139/24
-Network:       192.168.0.0/24
-Subnet Mask:   255.255.255.0
-Cisco Wildcard:0.0.0.255
-Broadcast:     192.168.0.255
-Usable Range:  192.168.0.1 - 192.168.0.254 (254 hosts)
-Scope:         RFC1918_PRIVATE
-```
-
-```console
-$ ./build/tul-netshell --cmd "ja4 t13d1516h2_8daaf6152771_e5627efa2ab1"
-JA4:        t13d1516h2_8daaf6152771_e5627efa2ab1 [VALID]
-Transport:  TCP
-Version:    TLS 1.3
-SNI Mode:   Domain (d)
-Ciphers:    15 | Extensions: 16 | ALPN: h2
-Hash B:     8daaf6152771
-Hash C:     e5627efa2ab1
-```
-
-```console
-$ ./build/tul-netshell --cmd "summary; id"
-[BLOCKED] shell metacharacters are forbidden in read-only mode
-```
+| `cisco <resource>` | Read-only IOS-XE RESTCONF `GET` query (RFC 8040) |
 
 `nat ext`, and `r` on the NAT tab, contact `api.ipify.org` to find your public IP. Plain `nat` does not.
 
@@ -106,7 +84,6 @@ export TUL_CISCO_PASS="<password>"
 
 ./build/tul-netshell --cmd "cisco interfaces-oper"
 ./build/tul-netshell --cmd "cisco static-routes"
-./build/tul-netshell --cmd "cisco static-route 203.0.113.0/24"
 ```
 
 Resources: `interfaces`, `interfaces-oper`, `routes`, `static-routes`, `static-route`, `hostname`.
@@ -115,23 +92,26 @@ Set `TUL_CISCO_PORT` to use another port. TLS certificates are verified by defau
 
 ## MCP server
 
-`--mcp` speaks line-delimited JSON-RPC 2.0 on `stdin` and `stdout`. It works with any MCP client.
+`--mcp` speaks line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) on `stdin` and `stdout` and works with Cisco MCP Inspector and local LLM clients.
 
 | Tool | Returns |
 |---|---|
-| `tul_interfaces` | Interfaces with RX/TX counters |
+| `tul_interfaces` | Linux interfaces with RX/TX counters |
 | `tul_routes` | IPv4 routes and default gateway |
 | `tul_sockets` | Active TCP and UDP sockets |
-| `tul_arp` | ARP table |
-| `tul_nat_probe` | UPnP and double-NAT report with a SHA-256 receipt |
-| `tul_cisco_restconf` | IOS-XE RESTCONF query |
-| `tul_net_calc` | CIDR, JA4, RTBH, and FlowSpec tools |
+| `tul_arp` | ARP neighbor table |
+| `tul_nat_probe` | UPnP SSDP, double-NAT, and CGNAT report with SHA-256 receipt |
+| `tul_cisco_restconf` | GET-only Cisco IOS-XE RESTCONF query (RFC 8040) |
+| `tul_net_calc` | CIDR, JA4, S-RTBH, and BGP FlowSpec previews |
+| `tul_port_scan` | Bounded non-blocking TCP port & banner scan with SHA-256 receipt |
+| `tul_path_diagnose` | Netlink route lookup + RPF check + optional IOS-XE RESTCONF state |
+| `tul_acl_audit` | Offline First-Match ACL simulation and shadowed/broad rule detector |
 
 ```bash
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n' | ./build/tul-netshell --mcp
 ```
 
-Set a token to reject requests without a matching `params.auth_token`:
+Set a token to reject requests without a matching `params.auth_token` (constant-time check):
 
 ```bash
 TUL_MCP_TOKEN="<secret>" ./build/tul-netshell --mcp
@@ -152,22 +132,22 @@ Attaching needs `CAP_BPF` and `CAP_NET_ADMIN`. **Once attached, it can drop live
 
 | Path | Contents |
 |---|---|
-| `src/main.c` | Entry point and options |
+| `src/main.c` | Entry point and CLI options |
 | `src/tui.c`, `src/term_raw.c` | Terminal UI on raw `termios` and ANSI |
-| `src/os_bridge.c` | `/proc/net/*` and `getifaddrs()` |
-| `src/net_probe.c` | SSDP, UPnP, NAT, DNS, TCP |
-| `src/cisco_restconf.c` | RESTCONF client (RFC 8040) |
-| `src/tul_util.c` | CIDR, MAC, JA4, Base64, SHA-256, config previews |
-| `src/mcp_server.c` | MCP server |
-| `ebpf/tul_xdp_drop.c` | XDP filter |
-| `tests/` | Unit tests |
+| `src/os_bridge.c` | `/proc/net/*`, `getifaddrs()`, and `AF_NETLINK` route/RPF queries |
+| `src/net_probe.c` | SSDP, UPnP, NAT, DNS, non-blocking TCP scanner & banner grabber |
+| `src/cisco_restconf.c` | Read-only RESTCONF client (RFC 8040) |
+| `src/tul_util.c` | CIDR, MAC, JA4, Base64, SHA-256, ACL auditor, RTBH/FlowSpec previews |
+| `src/mcp_server.c` | MCP JSON-RPC 2.0 stdio server & `TUL_MCP_TOKEN` auth gate |
+| `ebpf/tul_xdp_drop.c` | eBPF/XDP LPM-trie prefix drop filter |
+| `tests/` | Unit & sanitizer tests |
 
 ## Limits
 
-- Sends no `POST`, `PATCH`, or `DELETE` to IOS-XE devices.
+- Sends no `POST`, `PUT`, `PATCH`, or `DELETE` to IOS-XE devices.
 - Tested on Linux x86-64 only. Windows is not supported yet.
-- Do not use it with production credentials outside your own lab.
+- Do not use it with production credentials outside your own lab. See [`SECURITY.md`](SECURITY.md).
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE). `ebpf/tul_xdp_drop.c` is Dual BSD/GPL.
+MIT, see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). `ebpf/tul_xdp_drop.c` is Dual BSD/GPL.

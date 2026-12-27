@@ -4,75 +4,58 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TUL_MAX_IFACES  32
-#define TUL_MAX_ROUTES  64
+#define TUL_MAX_IFACES 32
+#define TUL_MAX_ROUTES 64
 #define TUL_MAX_SOCKETS 128
-#define TUL_MAX_ARP     128
+#define TUL_MAX_ARP 64
 
 typedef struct {
-    char     name[32];
-    char     ipv4[16];
-    char     netmask[16];
-    int      prefix;
-    int      is_up;
-    int      is_loopback;
+    char name[32];
+    char ipv4[32];
+    int up;
     uint64_t rx_bytes;
     uint64_t tx_bytes;
-    uint64_t rx_packets;
-    uint64_t tx_packets;
 } tul_iface_t;
 
 typedef struct {
-    char     iface[32];
-    char     dest[16];
-    char     gateway[16];
-    char     mask[16];
-    unsigned flags;
-    int      metric;
-    int      is_default;
+    char iface[32];
+    char dest[32];
+    char gateway[32];
+    char mask[32];
+    int is_default;
 } tul_route_t;
 
 typedef struct {
-    char     proto[8];
-    char     local_ip[16];
-    uint16_t local_port;
-    char     remote_ip[16];
-    uint16_t remote_port;
-    char     state[16];
-    uint64_t inode;
+    char proto[8];
+    char local_addr[48];
+    char remote_addr[48];
+    char state[24];
 } tul_socket_t;
 
 typedef struct {
-    char     ip[16];
-    char     mac[20];
-    char     iface[32];
-    unsigned flags;
+    char ip[32];
+    char mac[32];
+    char iface[32];
 } tul_arp_t;
 
 typedef struct {
-    char hostname[64];
-    char os_name[64];
-    char user[64];
-    unsigned uid;
-    char primary_iface[32];
-    char local_ip[16];
-    char default_gw[16];
-} tul_telemetry_t;
+    int found;
+    char source[16]; /* "netlink" or "proc" */
+    char dst_ip[32];
+    char gateway[32];
+    char pref_src[32];
+    char oif_name[32];
+    uint32_t table_id;
+    int rpf_ok;
+} tul_route_hop_t;
 
-int tul_os_get_telemetry(tul_telemetry_t *out);
-size_t tul_os_list_ifaces(tul_iface_t *out, size_t max_count);
-size_t tul_os_list_routes(tul_route_t *out, size_t max_count);
-size_t tul_os_list_sockets(tul_socket_t *out, size_t max_count);
-size_t tul_os_list_arp(tul_arp_t *out, size_t max_count);
+int tul_get_ifaces(tul_iface_t *out, int max_count, int *out_count);
+int tul_get_routes(tul_route_t *out, int max_count, int *out_count);
+int tul_get_sockets(tul_socket_t *out, int max_count, int *out_count);
+int tul_get_arp(tul_arp_t *out, int max_count, int *out_count);
+int tul_get_summary(char *buf, size_t cap, int as_json);
 
-/* Pure parsers exposed for deterministic unit & negative-control tests. */
-size_t tul_parse_proc_route_text(const char *text, tul_route_t *out, size_t max_count);
-size_t tul_parse_proc_net_text(const char *text, const char *proto, tul_socket_t *out, size_t max_count);
-size_t tul_parse_proc_arp_text(const char *text, tul_arp_t *out, size_t max_count);
-
-/* Strict read-only command allowlist -> deterministic JSON output.
- * Allowed cmd_id: "interfaces", "routes", "sockets", "arp", "summary".
- * Returns 0 on success, -1 if rejected or buffer insufficient. */
-int tul_os_exec_readonly(const char *cmd_id, char *out, size_t out_cap);
+int tul_route_lookup_v4(const char *dst_ip, tul_route_hop_t *out);
 
 #endif /* TUL_OS_BRIDGE_H */
+

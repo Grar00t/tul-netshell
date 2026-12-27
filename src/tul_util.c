@@ -5,429 +5,659 @@
 #include <stdlib.h>
 #include <string.h>
 
+int tul_has_shell_metachar(const char *s)
+{
+    if (!s) {
+        return 1;
+    }
+    for (size_t i = 0; s[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ';' || c == '|' || c == '&' || c == '$' || c == '`' ||
+            c == '<' || c == '>' || c == '\n' || c == '\r' || c == '\\') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int tul_parse_ipv4(const char *s, uint32_t *out_host_order)
 {
-    if (!s || !*s) return 0;
-    uint32_t octets[4];
+    if (!s || !out_host_order) {
+        return -1;
+    }
+    unsigned int octets[4];
+    int count = 0;
     const char *p = s;
-    for (int i = 0; i < 4; ++i) {
-        if (!isdigit((unsigned char)*p)) return 0;
-        if (*p == '0' && isdigit((unsigned char)p[1])) return 0; /* no leading zeros */
-        unsigned val = 0U;
+
+    while (*p != '\0') {
+        if (count >= 4 || !isdigit((unsigned char)*p)) {
+            return -1;
+        }
+        unsigned int val = 0;
         int digits = 0;
         while (isdigit((unsigned char)*p)) {
-            val = val * 10U + (unsigned)(*p - '0');
-            if (val > 255U) return 0;
-            ++p;
-            ++digits;
+            val = val * 10U + (unsigned int)(*p - '0');
+            if (val > 255U || ++digits > 3) {
+                return -1;
+            }
+            p++;
         }
-        if (digits == 0) return 0;
-        octets[i] = val;
-        if (i < 3) {
-            if (*p != '.') return 0;
-            ++p;
+        octets[count++] = val;
+        if (*p == '.') {
+            p++;
+            if (*p == '\0') {
+                return -1;
+            }
+        } else if (*p != '\0') {
+            return -1;
         }
     }
-    if (*p != '\0') return 0;
-    if (out_host_order) {
-        *out_host_order = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+
+    if (count != 4) {
+        return -1;
     }
-    return 1;
-}
-
-void tul_format_ipv4(uint32_t ip, char out[16])
-{
-    snprintf(out, 16U, "%u.%u.%u.%u",
-             (unsigned)((ip >> 24) & 0xFFU),
-             (unsigned)((ip >> 16) & 0xFFU),
-             (unsigned)((ip >> 8) & 0xFFU),
-             (unsigned)(ip & 0xFFU));
-}
-
-int tul_validate_ipv4(const char *s)
-{
-    return tul_parse_ipv4(s, NULL);
-}
-
-int tul_ipv4_is_private(uint32_t ip)
-{
-    const uint32_t a = (ip >> 24) & 0xFFU;
-    const uint32_t b = (ip >> 16) & 0xFFU;
-    if (a == 10U) return 1;
-    if (a == 172U && b >= 16U && b <= 31U) return 1;
-    if (a == 192U && b == 168U) return 1;
+    *out_host_order = (octets[0] << 24) | (octets[1] << 16) |
+                      (octets[2] << 8) | octets[3];
     return 0;
 }
 
-int tul_ipv4_is_cgnat(uint32_t ip)
+void tul_format_ipv4(uint32_t host_order, char *buf, size_t cap)
 {
-    return (ip & 0xFFC00000U) == 0x64400000U; /* 100.64.0.0/10 */
-}
-
-int tul_ipv4_is_known_dns(uint32_t ip)
-{
-    static const uint32_t k_dns[] = {
-        0x01010101U, /* 1.1.1.1 */
-        0x01000001U, /* 1.0.0.1 */
-        0x08080808U, /* 8.8.8.8 */
-        0x08080404U, /* 8.8.4.4 */
-        0x09090909U, /* 9.9.9.9 */
-        0x95707070U, /* 149.112.112.112 */
-        0xD043DEDEU, /* 208.67.222.222 */
-        0xD043DCDCU  /* 208.67.220.220 */
-    };
-    for (size_t i = 0U; i < sizeof(k_dns) / sizeof(k_dns[0]); ++i) {
-        if (ip == k_dns[i]) return 1;
+    if (!buf || cap == 0) {
+        return;
     }
-    return 0;
+    snprintf(buf, cap, "%u.%u.%u.%u",
+             (unsigned)((host_order >> 24) & 0xFFU),
+             (unsigned)((host_order >> 16) & 0xFFU),
+             (unsigned)((host_order >> 8) & 0xFFU),
+             (unsigned)(host_order & 0xFFU));
 }
 
-int tul_ipv4_is_public_wan_candidate(uint32_t ip)
+int tul_parse_cidr(const char *s, uint32_t *out_net, uint32_t *out_mask, int *out_prefix)
 {
-    const uint32_t a = (ip >> 24) & 0xFFU;
-    const uint32_t b = (ip >> 16) & 0xFFU;
-    if (ip == 0U || ip == 0xFFFFFFFFU) return 0;
-    if (a == 0U || a == 127U) return 0;                  /* unspecified / loopback */
-    if (a == 169U && b == 254U) return 0;                /* link-local */
-    if (a >= 224U) return 0;                             /* multicast / reserved */
-    if (tul_ipv4_is_private(ip) || tul_ipv4_is_cgnat(ip)) return 0;
-    if (tul_ipv4_is_known_dns(ip)) return 0;
-    return 1;
-}
-
-const char *tul_ipv4_scope(uint32_t ip)
-{
-    const uint32_t a = (ip >> 24) & 0xFFU;
-    const uint32_t b = (ip >> 16) & 0xFFU;
-    if (ip == 0U) return "UNSPECIFIED";
-    if (a == 127U) return "LOOPBACK";
-    if (a == 169U && b == 254U) return "LINK_LOCAL";
-    if (tul_ipv4_is_private(ip)) return "RFC1918_PRIVATE";
-    if (tul_ipv4_is_cgnat(ip)) return "RFC6598_CGNAT";
-    if (a >= 224U && a <= 239U) return "MULTICAST";
-    if (a >= 240U) return "RESERVED";
-    if (tul_ipv4_is_known_dns(ip)) return "PUBLIC_DNS";
-    return "PUBLIC_ROUTABLE";
-}
-
-int tul_parse_cidr(const char *s, tul_cidr_info_t *out)
-{
-    if (!s || !out) return 0;
+    if (!s || !out_net || !out_mask || !out_prefix) {
+        return -1;
+    }
     const char *slash = strchr(s, '/');
-    if (!slash || slash == s) return 0;
-    size_t ip_len = (size_t)(slash - s);
-    if (ip_len >= 16U) return 0;
-    char ip_buf[16];
-    memcpy(ip_buf, s, ip_len);
-    ip_buf[ip_len] = '\0';
+    char ip_buf[32];
+    int prefix = 32;
 
-    uint32_t ip = 0U;
-    if (!tul_parse_ipv4(ip_buf, &ip)) return 0;
+    if (slash) {
+        size_t ip_len = (size_t)(slash - s);
+        if (ip_len == 0 || ip_len >= sizeof(ip_buf)) {
+            return -1;
+        }
+        memcpy(ip_buf, s, ip_len);
+        ip_buf[ip_len] = '\0';
 
-    const char *p = slash + 1;
-    if (!isdigit((unsigned char)*p)) return 0;
-    int prefix = 0;
-    while (isdigit((unsigned char)*p)) {
-        prefix = prefix * 10 + (*p - '0');
-        if (prefix > 32) return 0;
-        ++p;
-    }
-    if (*p != '\0') return 0;
-
-    uint32_t mask = (prefix == 0) ? 0U : (0xFFFFFFFFU << (32 - prefix));
-    uint32_t net = ip & mask;
-    uint32_t bcast = net | (~mask);
-
-    out->ip = ip;
-    out->mask = mask;
-    out->network = net;
-    out->broadcast = bcast;
-    out->wildcard = ~mask;
-    out->prefix = prefix;
-    if (prefix == 32) {
-        out->first_host = net;
-        out->last_host = net;
-        out->usable_hosts = 1ULL;
-    } else if (prefix == 31) {
-        out->first_host = net;
-        out->last_host = bcast;
-        out->usable_hosts = 2ULL;
-    } else {
-        out->first_host = net + 1U;
-        out->last_host = bcast - 1U;
-        out->usable_hosts = (1ULL << (32 - prefix)) - 2ULL;
-    }
-    return 1;
-}
-
-int tul_validate_mac(const char *s)
-{
-    if (!s) return 0;
-    size_t len = strlen(s);
-    if (len == 17U) {
-        char sep = s[2];
-        if (sep != ':' && sep != '-') return 0;
-        for (size_t i = 0U; i < 17U; ++i) {
-            if (i % 3U == 2U) {
-                if (s[i] != sep) return 0;
-            } else if (!isxdigit((unsigned char)s[i])) {
-                return 0;
+        const char *p = slash + 1;
+        if (!isdigit((unsigned char)*p)) {
+            return -1;
+        }
+        long pval = strtol(p, NULL, 10);
+        for (size_t i = 0; p[i] != '\0'; ++i) {
+            if (!isdigit((unsigned char)p[i])) {
+                return -1;
             }
         }
-        return 1;
-    }
-    if (len == 14U && s[4] == '.' && s[9] == '.') {
-        /* Cisco dot notation: aabb.ccdd.eeff */
-        for (size_t i = 0U; i < 14U; ++i) {
-            if (i == 4U || i == 9U) continue;
-            if (!isxdigit((unsigned char)s[i])) return 0;
+        if (pval < 0 || pval > 32) {
+            return -1;
         }
-        return 1;
+        prefix = (int)pval;
+    } else {
+        if (strlen(s) >= sizeof(ip_buf)) {
+            return -1;
+        }
+        snprintf(ip_buf, sizeof(ip_buf), "%s", s);
+    }
+
+    uint32_t ip = 0;
+    if (tul_parse_ipv4(ip_buf, &ip) != 0) {
+        return -1;
+    }
+    uint32_t mask = (prefix == 0) ? 0U : (0xFFFFFFFFU << (32 - prefix));
+    *out_net = ip & mask;
+    *out_mask = mask;
+    *out_prefix = prefix;
+    return 0;
+}
+
+int tul_calc_cidr(const char *cidr_str, tul_cidr_info_t *out)
+{
+    if (!cidr_str || !out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    uint32_t net = 0, mask = 0;
+    int prefix = 0;
+    if (tul_parse_cidr(cidr_str, &net, &mask, &prefix) != 0) {
+        return -1;
+    }
+    uint32_t bcast = net | (~mask);
+    uint32_t first = (prefix >= 31) ? net : (net + 1U);
+    uint32_t last = (prefix >= 31) ? bcast : (bcast - 1U);
+    uint64_t hosts = 0;
+    if (prefix == 32) {
+        hosts = 1;
+    } else if (prefix == 31) {
+        hosts = 2;
+    } else {
+        hosts = (1ULL << (32 - prefix)) - 2ULL;
+    }
+
+    out->valid = 1;
+    out->prefix = prefix;
+    out->usable_hosts = hosts;
+    snprintf(out->input, sizeof(out->input), "%s", cidr_str);
+    tul_format_ipv4(net, out->network, sizeof(out->network));
+    tul_format_ipv4(mask, out->netmask, sizeof(out->netmask));
+    tul_format_ipv4(~mask, out->wildcard, sizeof(out->wildcard));
+    tul_format_ipv4(bcast, out->broadcast, sizeof(out->broadcast));
+    tul_format_ipv4(first, out->first_host, sizeof(out->first_host));
+    tul_format_ipv4(last, out->last_host, sizeof(out->last_host));
+
+    uint8_t o1 = (uint8_t)((net >> 24) & 0xFFU);
+    uint8_t o2 = (uint8_t)((net >> 16) & 0xFFU);
+    if (o1 == 10U || (o1 == 172U && o2 >= 16U && o2 <= 31U) || (o1 == 192U && o2 == 168U)) {
+        snprintf(out->scope, sizeof(out->scope), "RFC1918_PRIVATE");
+    } else if (o1 == 100U && o2 >= 64U && o2 <= 127U) {
+        snprintf(out->scope, sizeof(out->scope), "RFC6598_CGNAT");
+    } else if (o1 == 127U) {
+        snprintf(out->scope, sizeof(out->scope), "LOOPBACK");
+    } else if (o1 == 169U && o2 == 254U) {
+        snprintf(out->scope, sizeof(out->scope), "LINK_LOCAL");
+    } else {
+        snprintf(out->scope, sizeof(out->scope), "PUBLIC_OR_RESERVED");
     }
     return 0;
 }
 
-static int is_lower_hex_n(const char *s, size_t n)
+int tul_validate_mac(const char *mac, char *norm_out, size_t norm_cap)
 {
-    for (size_t i = 0U; i < n; ++i) {
-        char c = s[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    if (!mac || !norm_out || norm_cap < 18) {
+        return -1;
     }
-    return 1;
-}
+    uint8_t bytes[6];
+    int b = 0;
+    char hex_buf[13];
+    int h = 0;
 
-int tul_parse_ja4(const char *s, tul_ja4_info_t *out)
-{
-    /* Format: <10-char JA4_a>_<12-hex JA4_b>_<12-hex JA4_c> (total 36 chars). */
-    if (!s || strlen(s) != 36U) return 0;
-    if (s[10] != '_' || s[23] != '_') return 0;
-    if (s[0] != 't' && s[0] != 'q' && s[0] != 'd') return 0;
-    if (!isalnum((unsigned char)s[1]) || !isalnum((unsigned char)s[2])) return 0;
-    if (s[3] != 'd' && s[3] != 'i') return 0;
-    if (!isdigit((unsigned char)s[4]) || !isdigit((unsigned char)s[5])) return 0;
-    if (!isdigit((unsigned char)s[6]) || !isdigit((unsigned char)s[7])) return 0;
-    if (!isalnum((unsigned char)s[8]) || !isalnum((unsigned char)s[9])) return 0;
-    if (!is_lower_hex_n(s + 11, 12U) || !is_lower_hex_n(s + 24, 12U)) return 0;
-
-    if (out) {
-        memset(out, 0, sizeof(*out));
-        out->proto = s[0];
-        if (s[1] == '1' && s[2] == '3') strcpy(out->tls_ver, "TLS 1.3");
-        else if (s[1] == '1' && s[2] == '2') strcpy(out->tls_ver, "TLS 1.2");
-        else if (s[1] == '1' && s[2] == '1') strcpy(out->tls_ver, "TLS 1.1");
-        else if (s[1] == '1' && s[2] == '0') strcpy(out->tls_ver, "TLS 1.0");
-        else if (s[1] == 's' && s[2] == '3') strcpy(out->tls_ver, "SSL 3.0");
-        else snprintf(out->tls_ver, sizeof(out->tls_ver), "%c%c", s[1], s[2]);
-        out->sni_mode = s[3];
-        out->cipher_count = (s[4] - '0') * 10 + (s[5] - '0');
-        out->ext_count = (s[6] - '0') * 10 + (s[7] - '0');
-        out->alpn[0] = s[8];
-        out->alpn[1] = s[9];
-        out->alpn[2] = '\0';
-        memcpy(out->hash_b, s + 11, 12U);
-        out->hash_b[12] = '\0';
-        memcpy(out->hash_c, s + 24, 12U);
-        out->hash_c[12] = '\0';
-    }
-    return 1;
-}
-
-size_t tul_base64_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap)
-{
-    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    if (!out || out_cap == 0U) return 0U;
-    size_t pos = 0U;
-    for (size_t i = 0U; i < in_len && pos + 4U < out_cap; i += 3U) {
-        uint32_t v = ((uint32_t)in[i]) << 16;
-        if (i + 1U < in_len) v |= ((uint32_t)in[i + 1U]) << 8;
-        if (i + 2U < in_len) v |= (uint32_t)in[i + 2U];
-        out[pos++] = tbl[(v >> 18) & 0x3FU];
-        out[pos++] = tbl[(v >> 12) & 0x3FU];
-        out[pos++] = (i + 1U < in_len) ? tbl[(v >> 6) & 0x3FU] : '=';
-        out[pos++] = (i + 2U < in_len) ? tbl[v & 0x3FU] : '=';
-    }
-    out[pos] = '\0';
-    return pos;
-}
-
-size_t tul_json_escape(const char *in, char *out, size_t out_cap)
-{
-    if (!out || out_cap == 0U) return 0U;
-    if (!in) {
-        out[0] = '\0';
-        return 0U;
-    }
-    size_t pos = 0U;
-    for (const unsigned char *p = (const unsigned char *)in; *p && pos + 1U < out_cap; ++p) {
-        if (*p == '"' || *p == '\\') {
-            if (pos + 2U >= out_cap) break;
-            out[pos++] = '\\';
-            out[pos++] = (char)*p;
-        } else if (*p == '\n') {
-            if (pos + 2U >= out_cap) break;
-            out[pos++] = '\\';
-            out[pos++] = 'n';
-        } else if (*p == '\r') {
-            if (pos + 2U >= out_cap) break;
-            out[pos++] = '\\';
-            out[pos++] = 'r';
-        } else if (*p == '\t') {
-            if (pos + 2U >= out_cap) break;
-            out[pos++] = '\\';
-            out[pos++] = 't';
-        } else if (*p < 0x20U) {
-            if (pos + 6U >= out_cap) break;
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "\\u%04x", (unsigned)*p);
-        } else {
-            out[pos++] = (char)*p;
+    for (size_t i = 0; mac[i] != '\0'; ++i) {
+        char c = mac[i];
+        if (c == ':' || c == '-' || c == '.') {
+            continue;
         }
+        if (!isxdigit((unsigned char)c) || h >= 12) {
+            return -1;
+        }
+        hex_buf[h++] = (char)tolower((unsigned char)c);
     }
-    out[pos] = '\0';
-    return pos;
+    if (h != 12) {
+        return -1;
+    }
+    hex_buf[12] = '\0';
+    for (b = 0; b < 6; ++b) {
+        unsigned int v = 0;
+        if (sscanf(&hex_buf[b * 2], "%2x", &v) != 1) {
+            return -1;
+        }
+        bytes[b] = (uint8_t)v;
+    }
+    snprintf(norm_out, norm_cap, "%02x:%02x:%02x:%02x:%02x:%02x",
+             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+    return 0;
 }
 
-/* ---- Pure C99 SHA-256 (FIPS 180-4) ---- */
-static uint32_t rotr32(uint32_t x, unsigned n)
+int tul_decode_ja4(const char *ja4, tul_ja4_info_t *out)
+{
+    if (!ja4 || !out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if (strlen(ja4) < 36) {
+        return -1;
+    }
+    const char *u1 = strchr(ja4, '_');
+    if (!u1 || (size_t)(u1 - ja4) != 10U) {
+        return -1;
+    }
+    const char *u2 = strchr(u1 + 1, '_');
+    if (!u2 || (size_t)(u2 - (u1 + 1)) != 12U || strlen(u2 + 1) != 12U) {
+        return -1;
+    }
+
+    out->transport = ja4[0];
+    if (ja4[1] == '1' && ja4[2] == '3') {
+        snprintf(out->version, sizeof(out->version), "TLS 1.3");
+    } else if (ja4[1] == '1' && ja4[2] == '2') {
+        snprintf(out->version, sizeof(out->version), "TLS 1.2");
+    } else if (ja4[1] == '1' && ja4[2] == '1') {
+        snprintf(out->version, sizeof(out->version), "TLS 1.1");
+    } else if (ja4[1] == '1' && ja4[2] == '0') {
+        snprintf(out->version, sizeof(out->version), "TLS 1.0");
+    } else {
+        snprintf(out->version, sizeof(out->version), "UNKNOWN");
+    }
+
+    snprintf(out->sni_mode, sizeof(out->sni_mode), "%s", (ja4[3] == 'd') ? "Domain (d)" : "IP (i)");
+    if (!isdigit((unsigned char)ja4[4]) || !isdigit((unsigned char)ja4[5]) ||
+        !isdigit((unsigned char)ja4[6]) || !isdigit((unsigned char)ja4[7])) {
+        return -1;
+    }
+    out->cipher_count = (ja4[4] - '0') * 10 + (ja4[5] - '0');
+    out->ext_count = (ja4[6] - '0') * 10 + (ja4[7] - '0');
+    out->alpn[0] = ja4[8];
+    out->alpn[1] = ja4[9];
+    out->alpn[2] = '\0';
+
+    memcpy(out->hash_b, u1 + 1, 12);
+    out->hash_b[12] = '\0';
+    memcpy(out->hash_c, u2 + 1, 12);
+    out->hash_c[12] = '\0';
+    out->valid = 1;
+    return 0;
+}
+
+int tul_base64_encode(const uint8_t *in, size_t len, char *out, size_t out_cap)
+{
+    static const char tbl[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!out || out_cap == 0) {
+        return -1;
+    }
+    if (!in && len > 0) {
+        return -1;
+    }
+    size_t needed = ((len + 2U) / 3U) * 4U + 1U;
+    if (out_cap < needed) {
+        return -1;
+    }
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3U) {
+        uint32_t v = ((uint32_t)in[i]) << 16;
+        if (i + 1U < len) {
+            v |= ((uint32_t)in[i + 1U]) << 8;
+        }
+        if (i + 2U < len) {
+            v |= (uint32_t)in[i + 2U];
+        }
+        out[j++] = tbl[(v >> 18) & 0x3FU];
+        out[j++] = tbl[(v >> 12) & 0x3FU];
+        out[j++] = (i + 1U < len) ? tbl[(v >> 6) & 0x3FU] : '=';
+        out[j++] = (i + 2U < len) ? tbl[v & 0x3FU] : '=';
+    }
+    out[j] = '\0';
+    return 0;
+}
+
+static uint32_t rotr32(uint32_t x, uint32_t n)
 {
     return (x >> n) | (x << (32U - n));
 }
 
-static void sha256_transform(uint32_t st[8], const uint8_t blk[64])
+static void sha256_transform(uint32_t state[8], const uint8_t block[64])
 {
     static const uint32_t k[64] = {
-        0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,
-        0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,
-        0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,
-        0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,
-        0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,
-        0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,
-        0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,
-        0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U
+        0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
+        0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+        0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+        0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+        0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
+        0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+        0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
+        0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+        0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+        0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+        0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
+        0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+        0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
+        0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+        0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+        0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
     };
     uint32_t w[64];
     for (int i = 0; i < 16; ++i) {
-        w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
-               ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               ((uint32_t)block[i * 4 + 3]);
     }
     for (int i = 16; i < 64; ++i) {
         uint32_t s0 = rotr32(w[i - 15], 7U) ^ rotr32(w[i - 15], 18U) ^ (w[i - 15] >> 3);
         uint32_t s1 = rotr32(w[i - 2], 17U) ^ rotr32(w[i - 2], 19U) ^ (w[i - 2] >> 10);
         w[i] = w[i - 16] + s0 + w[i - 7] + s1;
     }
-    uint32_t a = st[0], b = st[1], c = st[2], d = st[3];
-    uint32_t e = st[4], f = st[5], g = st[6], h = st[7];
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
     for (int i = 0; i < 64; ++i) {
         uint32_t S1 = rotr32(e, 6U) ^ rotr32(e, 11U) ^ rotr32(e, 25U);
         uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t t1 = h + S1 + ch + k[i] + w[i];
+        uint32_t temp1 = h + S1 + ch + k[i] + w[i];
         uint32_t S0 = rotr32(a, 2U) ^ rotr32(a, 13U) ^ rotr32(a, 22U);
         uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        uint32_t t2 = S0 + maj;
-        h = g; g = f; f = e; e = d + t1;
-        d = c; c = b; b = a; a = t1 + t2;
+        uint32_t temp2 = S0 + maj;
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
     }
-    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
-    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
 void tul_sha256_hex(const uint8_t *data, size_t len, char out_hex[65])
 {
-    uint32_t st[8] = {
+    uint32_t state[8] = {
         0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
         0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
     };
-    size_t off = 0U;
-    while (len - off >= 64U) {
-        sha256_transform(st, data + off);
-        off += 64U;
-    }
-    uint8_t tail[128];
-    memset(tail, 0, sizeof(tail));
-    size_t rem = len - off;
-    if (rem > 0U && data) memcpy(tail, data + off, rem);
-    tail[rem] = 0x80U;
-    size_t total_blocks = (rem + 9U <= 64U) ? 1U : 2U;
-    uint64_t bits = (uint64_t)len * 8ULL;
-    size_t len_off = total_blocks * 64U - 8U;
-    for (int i = 0; i < 8; ++i) {
-        tail[len_off + (size_t)i] = (uint8_t)(bits >> (56 - i * 8));
-    }
-    sha256_transform(st, tail);
-    if (total_blocks == 2U) sha256_transform(st, tail + 64);
+    uint8_t buf[64];
+    size_t idx = 0;
+    uint64_t bitlen = (uint64_t)len * 8ULL;
 
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < 8; ++i) {
-        for (int b = 0; b < 4; ++b) {
-            uint8_t v = (uint8_t)(st[i] >> (24 - b * 8));
-            out_hex[i * 8 + b * 2] = hex[v >> 4];
-            out_hex[i * 8 + b * 2 + 1] = hex[v & 0x0FU];
+    for (size_t i = 0; i < len; ++i) {
+        buf[idx++] = data[i];
+        if (idx == 64U) {
+            sha256_transform(state, buf);
+            idx = 0;
         }
+    }
+    buf[idx++] = 0x80U;
+    if (idx > 56U) {
+        while (idx < 64U) {
+            buf[idx++] = 0x00U;
+        }
+        sha256_transform(state, buf);
+        idx = 0;
+    }
+    while (idx < 56U) {
+        buf[idx++] = 0x00U;
+    }
+    for (int i = 0; i < 8; ++i) {
+        buf[56 + i] = (uint8_t)((bitlen >> ((7 - i) * 8)) & 0xFFU);
+    }
+    sha256_transform(state, buf);
+
+    for (int i = 0; i < 8; ++i) {
+        snprintf(&out_hex[i * 8], 9, "%08x", (unsigned)state[i]);
     }
     out_hex[64] = '\0';
 }
 
-/* ---- Read-only Cisco RFC 5635 S-RTBH & RFC 8955 BGP FlowSpec generators ---- */
-int tul_gen_rtbh_ios(const char *cidr, const char *community, char *out, size_t out_cap)
+int tul_ct_streq(const char *a, const char *b)
 {
-    tul_cidr_info_t c;
-    if (!out || out_cap == 0U || !tul_parse_cidr(cidr, &c)) return -1;
-    const char *comm = (community && community[0]) ? community : "65535:666";
-    for (const char *p = comm; *p; ++p) {
-        if (!isdigit((unsigned char)*p) && *p != ':') return -1;
+    if (!a || !b) {
+        return 0;
     }
-    char net_s[16], mask_s[16];
-    tul_format_ipv4(c.network, net_s);
-    tul_format_ipv4(c.mask, mask_s);
-    int n = snprintf(out, out_cap,
-        "! Cisco IOS-XE S-RTBH Preview (RFC 5635, READ-ONLY TEMPLATE)\n"
-        "ip route 192.0.2.1 255.255.255.255 Null0\n"
-        "interface Null0\n"
-        " no ip unreachables\n"
-        "!\n"
-        "ip route %s %s Null0 tag 666\n"
-        "route-map TUL-RTBH-TRIGGER permit 10\n"
-        " match tag 666\n"
-        " set local-preference 200\n"
-        " set origin igp\n"
-        " set ip next-hop 192.0.2.1\n"
-        " set community %s no-export\n",
-        net_s, mask_s, comm);
-    return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    size_t maxl = (la > lb) ? la : lb;
+    volatile unsigned char diff = (unsigned char)(la != lb);
+    for (size_t i = 0; i < maxl; ++i) {
+        unsigned char ca = (i < la) ? (unsigned char)a[i] : 0U;
+        unsigned char cb = (i < lb) ? (unsigned char)b[i] : 0U;
+        diff |= (unsigned char)(ca ^ cb);
+    }
+    return diff == 0U;
 }
 
-int tul_gen_flowspec_ios(const char *cidr, const char *proto, int dst_port, char *out, size_t out_cap)
+void tul_json_escape(const char *src, char *dst, size_t dst_cap)
 {
-    tul_cidr_info_t c;
-    if (!out || out_cap == 0U || !tul_parse_cidr(cidr, &c)) return -1;
-    if (dst_port < 0 || dst_port > 65535) return -1;
-    const char *pr = (proto && proto[0]) ? proto : "udp";
-    if (strcmp(pr, "udp") != 0 && strcmp(pr, "tcp") != 0 && strcmp(pr, "any") != 0) return -1;
-
-    char net_s[16];
-    tul_format_ipv4(c.network, net_s);
-
-    char port_line[64] = "";
-    if (dst_port > 0) {
-        snprintf(port_line, sizeof(port_line), " match destination-port %d\n", dst_port);
+    if (!dst || dst_cap == 0) {
+        return;
     }
-    char proto_line[64] = "";
-    if (strcmp(pr, "any") != 0) {
-        snprintf(proto_line, sizeof(proto_line), " match protocol %s\n", pr);
+    if (!src) {
+        dst[0] = '\0';
+        return;
     }
-
-    int n = snprintf(out, out_cap,
-        "! Cisco IOS-XE BGP FlowSpec Preview (RFC 8955 AFI/SAFI 1/133, READ-ONLY)\n"
-        "class-map type traffic match-all TUL-FS-CLASS\n"
-        " match destination-address ipv4 %s/%d\n"
-        "%s%s"
-        "!\n"
-        "policy-map type pbr TUL-FS-POLICY\n"
-        " class type traffic TUL-FS-CLASS\n"
-        "  drop\n"
-        "!\n"
-        "flowspec\n"
-        " address-family ipv4\n"
-        "  service-policy type pbr TUL-FS-POLICY\n",
-        net_s, c.prefix, proto_line, port_line);
-    return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 2U < dst_cap; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            if (j + 3U >= dst_cap) {
+                break;
+            }
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        } else if (c == '\n') {
+            if (j + 3U >= dst_cap) {
+                break;
+            }
+            dst[j++] = '\\';
+            dst[j++] = 'n';
+        } else if (c == '\r') {
+            if (j + 3U >= dst_cap) {
+                break;
+            }
+            dst[j++] = '\\';
+            dst[j++] = 'r';
+        } else if (c == '\t') {
+            if (j + 3U >= dst_cap) {
+                break;
+            }
+            dst[j++] = '\\';
+            dst[j++] = 't';
+        } else if (c >= 0x20U && c < 0x7FU) {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
 }
+
+int tul_preview_rtbh(const char *cidr, const char *community, char *out, size_t out_cap)
+{
+    tul_cidr_info_t info;
+    if (tul_calc_cidr(cidr, &info) != 0 || !out || out_cap == 0) {
+        return -1;
+    }
+    const char *comm = (community && community[0] != '\0') ? community : "no-export";
+    if (tul_has_shell_metachar(comm)) {
+        return -1;
+    }
+    snprintf(out, out_cap,
+             "! Preview only (RFC 5635 S-RTBH - not pushed to device)\n"
+             "ip route %s %s Null0 tag 666\n"
+             "route-map TUL-RTBH-OUT permit 10\n"
+             " match tag 666\n"
+             " set community %s\n"
+             "! Note: Enforce strict/loose uRPF & egress export filter",
+             info.network, info.netmask, comm);
+    return 0;
+}
+
+int tul_preview_flowspec(const char *cidr, const char *proto, int port, char *out, size_t out_cap)
+{
+    tul_cidr_info_t info;
+    if (tul_calc_cidr(cidr, &info) != 0 || !out || out_cap == 0) {
+        return -1;
+    }
+    const char *pr = (proto && proto[0] != '\0') ? proto : "tcp";
+    if (strcmp(pr, "tcp") != 0 && strcmp(pr, "udp") != 0 && strcmp(pr, "icmp") != 0) {
+        return -1;
+    }
+    if (port < 0 || port > 65535) {
+        return -1;
+    }
+    snprintf(out, out_cap,
+             "! Preview only (RFC 8955 BGP FlowSpec AFI=1 SAFI=133 - not pushed)\n"
+             "flowspec\n"
+             " address-family ipv4\n"
+             "  class-map type traffic match-all TUL-FS-MATCH\n"
+             "   match destination-address ipv4 %s %s\n"
+             "   match protocol %s\n"
+             "   match destination-port %d\n"
+             "  policy-map type pbr TUL-FS-POLICY\n"
+             "   class type traffic TUL-FS-MATCH\n"
+             "    drop",
+             info.network, info.netmask, pr, port);
+    return 0;
+}
+
+static int parse_port_range(const char *s, uint16_t *pmin, uint16_t *pmax)
+{
+    if (!s || !pmin || !pmax) {
+        return -1;
+    }
+    if (strcmp(s, "any") == 0 || strcmp(s, "*") == 0) {
+        *pmin = 0;
+        *pmax = 65535;
+        return 0;
+    }
+    const char *dash = strchr(s, '-');
+    if (dash) {
+        long a = strtol(s, NULL, 10);
+        long b = strtol(dash + 1, NULL, 10);
+        if (a < 0 || b > 65535 || a > b) {
+            return -1;
+        }
+        *pmin = (uint16_t)a;
+        *pmax = (uint16_t)b;
+        return 0;
+    }
+    for (size_t i = 0; s[i] != '\0'; ++i) {
+        if (!isdigit((unsigned char)s[i])) {
+            return -1;
+        }
+    }
+    long v = strtol(s, NULL, 10);
+    if (v < 0 || v > 65535) {
+        return -1;
+    }
+    *pmin = (uint16_t)v;
+    *pmax = (uint16_t)v;
+    return 0;
+}
+
+int tul_parse_acl_rules(const char *spec, tul_acl_rule_t *rules, int max_rules, int *out_count)
+{
+    if (!spec || !rules || max_rules <= 0 || !out_count) {
+        return -1;
+    }
+    *out_count = 0;
+    char buf[4096];
+    if (strlen(spec) >= sizeof(buf)) {
+        return -1;
+    }
+    snprintf(buf, sizeof(buf), "%s", spec);
+
+    char *save_rule = NULL;
+    for (char *tok = strtok_r(buf, ";", &save_rule); tok != NULL; tok = strtok_r(NULL, ";", &save_rule)) {
+        if (*out_count >= max_rules) {
+            return -1;
+        }
+        while (*tok == ' ') {
+            tok++;
+        }
+        if (*tok == '\0') {
+            continue;
+        }
+        char *parts[5];
+        int p = 0;
+        char *save_field = NULL;
+        for (char *f = strtok_r(tok, ":", &save_field); f != NULL && p < 5; f = strtok_r(NULL, ":", &save_field)) {
+            parts[p++] = f;
+        }
+        if (p != 5) {
+            return -1;
+        }
+        tul_acl_rule_t r;
+        memset(&r, 0, sizeof(r));
+        if (strcmp(parts[0], "permit") == 0 || strcmp(parts[0], "allow") == 0) {
+            r.permit = 1;
+        } else if (strcmp(parts[0], "deny") == 0 || strcmp(parts[0], "drop") == 0) {
+            r.permit = 0;
+        } else {
+            return -1;
+        }
+        if (strcmp(parts[1], "tcp") != 0 && strcmp(parts[1], "udp") != 0 &&
+            strcmp(parts[1], "icmp") != 0 && strcmp(parts[1], "any") != 0) {
+            return -1;
+        }
+        snprintf(r.proto, sizeof(r.proto), "%s", parts[1]);
+        if (tul_parse_cidr(parts[2], &r.src_net, &r.src_mask, &r.src_prefix) != 0) {
+            return -1;
+        }
+        if (tul_parse_cidr(parts[3], &r.dst_net, &r.dst_mask, &r.dst_prefix) != 0) {
+            return -1;
+        }
+        if (parse_port_range(parts[4], &r.port_min, &r.port_max) != 0) {
+            return -1;
+        }
+        rules[(*out_count)++] = r;
+    }
+    return (*out_count > 0) ? 0 : -1;
+}
+
+static int cidr_contains(uint32_t sup_net, uint32_t sup_mask, int sup_pfx,
+                         uint32_t sub_net, int sub_pfx)
+{
+    if (sup_pfx > sub_pfx) {
+        return 0;
+    }
+    return (sub_net & sup_mask) == sup_net;
+}
+
+static int rule_shadows(const tul_acl_rule_t *earlier, const tul_acl_rule_t *later)
+{
+    int proto_match = (strcmp(earlier->proto, "any") == 0) ||
+                      (strcmp(earlier->proto, later->proto) == 0);
+    if (!proto_match) {
+        return 0;
+    }
+    if (!cidr_contains(earlier->src_net, earlier->src_mask, earlier->src_prefix,
+                       later->src_net, later->src_prefix)) {
+        return 0;
+    }
+    if (!cidr_contains(earlier->dst_net, earlier->dst_mask, earlier->dst_prefix,
+                       later->dst_net, later->dst_prefix)) {
+        return 0;
+    }
+    return (earlier->port_min <= later->port_min) && (earlier->port_max >= later->port_max);
+}
+
+int tul_acl_audit_and_simulate(const tul_acl_rule_t *rules, int rule_count,
+                               const char *src_ip, const char *dst_ip,
+                               const char *proto, int dst_port,
+                               tul_acl_audit_t *out)
+{
+    if (!rules || rule_count <= 0 || rule_count > TUL_MAX_ACL_RULES ||
+        !src_ip || !dst_ip || !proto || dst_port < 0 || dst_port > 65535 || !out) {
+        return -1;
+    }
+    uint32_t sip = 0, dip = 0;
+    if (tul_parse_ipv4(src_ip, &sip) != 0 || tul_parse_ipv4(dst_ip, &dip) != 0) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    out->rule_count = rule_count;
+    out->matched_index = -1;
+    out->verdict_permit = 0;
+    snprintf(out->verdict_reason, sizeof(out->verdict_reason), "implicit_deny");
+
+    for (int i = 0; i < rule_count; ++i) {
+        const tul_acl_rule_t *r = &rules[i];
+        if (r->permit && (r->src_prefix == 0 || r->dst_prefix == 0)) {
+            out->broad_indices[out->broad_permit_count++] = i;
+        }
+        for (int j = 0; j < i; ++j) {
+            if (rule_shadows(&rules[j], r)) {
+                out->shadowed_indices[out->shadowed_count] = i;
+                out->shadowed_by[out->shadowed_count] = j;
+                out->shadowed_count++;
+                break;
+            }
+        }
+        if (out->matched_index == -1) {
+            int p_ok = (strcmp(r->proto, "any") == 0) || (strcmp(r->proto, proto) == 0);
+            int s_ok = ((sip & r->src_mask) == r->src_net);
+            int d_ok = ((dip & r->dst_mask) == r->dst_net);
+            int pt_ok = (dst_port >= r->port_min && dst_port <= r->port_max);
+            if (p_ok && s_ok && d_ok && pt_ok) {
+                out->matched_index = i;
+                out->verdict_permit = r->permit;
+                snprintf(out->verdict_reason, sizeof(out->verdict_reason),
+                         "matched_rule_%d_%s", i, r->permit ? "permit" : "deny");
+            }
+        }
+    }
+    return 0;
+}
+

@@ -4,52 +4,81 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define TUL_MAX_ACL_RULES 64
+
 typedef struct {
-    uint32_t ip;
-    uint32_t mask;
-    uint32_t network;
-    uint32_t broadcast;
-    uint32_t wildcard;
-    uint32_t first_host;
-    uint32_t last_host;
+    int valid;
+    char input[64];
+    char network[32];
+    char netmask[32];
+    char wildcard[32];
+    char broadcast[32];
+    char first_host[32];
+    char last_host[32];
     uint64_t usable_hosts;
-    int      prefix;
+    int prefix;
+    char scope[32];
 } tul_cidr_info_t;
 
 typedef struct {
-    char     proto;         /* 't' (TCP) or 'q' (QUIC) or 'd' (DTLS) */
-    char     tls_ver[8];    /* e.g. "1.3", "1.2", "0.0" */
-    char     sni_mode;      /* 'd' (domain) or 'i' (IP) */
-    int      cipher_count;
-    int      ext_count;
-    char     alpn[3];       /* e.g. "h2", "h1", "00" */
-    char     hash_b[13];    /* 12 hex chars */
-    char     hash_c[13];    /* 12 hex chars */
+    int valid;
+    char transport;
+    char version[16];
+    char sni_mode[16];
+    int cipher_count;
+    int ext_count;
+    char alpn[8];
+    char hash_b[16];
+    char hash_c[16];
 } tul_ja4_info_t;
 
-/* IPv4 parsing, formatting, classification, and CIDR calculations. */
+typedef struct {
+    int permit;       /* 1 = permit, 0 = deny */
+    uint32_t src_net; /* host byte order */
+    uint32_t src_mask;
+    int src_prefix;
+    uint32_t dst_net; /* host byte order */
+    uint32_t dst_mask;
+    int dst_prefix;
+    char proto[16];   /* "tcp", "udp", "icmp", "any" */
+    uint16_t port_min;
+    uint16_t port_max;
+} tul_acl_rule_t;
+
+typedef struct {
+    int rule_count;
+    int broad_permit_count;
+    int shadowed_count;
+    int broad_indices[TUL_MAX_ACL_RULES];
+    int shadowed_indices[TUL_MAX_ACL_RULES];
+    int shadowed_by[TUL_MAX_ACL_RULES];
+    int matched_index; /* -1 if implicit deny */
+    int verdict_permit;
+    char verdict_reason[128];
+} tul_acl_audit_t;
+
+int tul_has_shell_metachar(const char *s);
 int tul_parse_ipv4(const char *s, uint32_t *out_host_order);
-void tul_format_ipv4(uint32_t host_order_ip, char out[16]);
-int tul_validate_ipv4(const char *s);
-int tul_ipv4_is_private(uint32_t ip);
-int tul_ipv4_is_cgnat(uint32_t ip);
-int tul_ipv4_is_known_dns(uint32_t ip);
-int tul_ipv4_is_public_wan_candidate(uint32_t ip);
-const char *tul_ipv4_scope(uint32_t ip);
+void tul_format_ipv4(uint32_t host_order, char *buf, size_t cap);
+int tul_parse_cidr(const char *s, uint32_t *out_net, uint32_t *out_mask, int *out_prefix);
 
-int tul_parse_cidr(const char *s, tul_cidr_info_t *out);
-int tul_validate_mac(const char *s);
+int tul_calc_cidr(const char *cidr_str, tul_cidr_info_t *out);
+int tul_validate_mac(const char *mac, char *norm_out, size_t norm_cap);
+int tul_decode_ja4(const char *ja4, tul_ja4_info_t *out);
+int tul_base64_encode(const uint8_t *in, size_t len, char *out, size_t out_cap);
 
-/* JA4 TLS fingerprint validation & parsing (e.g. t13d1516h2_8daaf6152771_e5627efa2ab1). */
-int tul_parse_ja4(const char *s, tul_ja4_info_t *out);
-
-/* Base64 & hex encoding, JSON escaping, SHA-256 hex digest. */
-size_t tul_base64_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap);
-size_t tul_json_escape(const char *in, char *out, size_t out_cap);
 void tul_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
+int tul_ct_streq(const char *a, const char *b);
+void tul_json_escape(const char *src, char *dst, size_t dst_cap);
 
-/* Read-only Cisco RFC 5635 S-RTBH and RFC 8955 BGP FlowSpec template generators. */
-int tul_gen_rtbh_ios(const char *cidr, const char *community, char *out, size_t out_cap);
-int tul_gen_flowspec_ios(const char *cidr, const char *proto, int dst_port, char *out, size_t out_cap);
+int tul_preview_rtbh(const char *cidr, const char *community, char *out, size_t out_cap);
+int tul_preview_flowspec(const char *cidr, const char *proto, int port, char *out, size_t out_cap);
+
+int tul_parse_acl_rules(const char *spec, tul_acl_rule_t *rules, int max_rules, int *out_count);
+int tul_acl_audit_and_simulate(const tul_acl_rule_t *rules, int rule_count,
+                               const char *src_ip, const char *dst_ip,
+                               const char *proto, int dst_port,
+                               tul_acl_audit_t *out);
 
 #endif /* TUL_UTIL_H */
+
