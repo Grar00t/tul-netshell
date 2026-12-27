@@ -17,7 +17,7 @@ Read-only network diagnostics, Netlink path correlation, non-blocking port scann
 - **Non-blocking port & banner scanner:** Bounded concurrency using `SOCK_NONBLOCK`, `poll()`, and `SO_ERROR` with RTT measurement and FIPS 180-4 SHA-256 receipts.
 - **One-Shot Path Diagnostics:** Correlates local kernel route lookup, RPF asymmetric-routing sanity check, and optional Cisco IOS-XE RESTCONF operational state.
 - **Offline ACL & Mitigation Auditor:** Detects shadowed rules, broad `0.0.0.0/0` permits, and simulates 5-tuple First-Match verdicts; generates S-RTBH (RFC 5635) and BGP FlowSpec (RFC 8955) config previews without pushing to devices.
-- **MCP `stdio` server (`--mcp`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) exposing 10 strictly read-only tools with optional constant-time `TUL_MCP_TOKEN` auth gating.
+- **MCP server (`--mcp` / `--mcp-http`):** Line-delimited JSON-RPC 2.0 (`protocolVersion: "2025-11-25"`) over `stdio` OR loopback **Streamable HTTP (`http://127.0.0.1:9000/mcp`)** for Cisco DevNet Web MCP Inspector — exposing 11 strictly read-only tools with optional constant-time `TUL_MCP_TOKEN` auth gating (zero Python, zero venv, zero FastMCP).
 
 [Build](#build) · [Terminal UI](#terminal-ui) · [Commands](#commands) · [Cisco IOS-XE](#cisco-ios-xe) · [MCP server](#mcp-server) · [XDP filter](#xdp-filter) · [Source layout](#source-layout) · [Limits](#limits)
 
@@ -106,15 +106,27 @@ Set `TUL_CISCO_PORT` to use another port. TLS certificates are verified by defau
 | `tul_port_scan` | Bounded non-blocking TCP port & banner scan with SHA-256 receipt |
 | `tul_path_diagnose` | Netlink route lookup + RPF check + optional IOS-XE RESTCONF state |
 | `tul_acl_audit` | Offline First-Match ACL simulation and shadowed/broad rule detector |
+| `tul_dns_lookup` | Native C99 DNS A lookup (`getaddrinfo`, zero subprocess) with RTT |
+
+**Stdio transport:**
 
 ```bash
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n' | ./build/tul-netshell --mcp
 ```
 
-Set a token to reject requests without a matching `params.auth_token` (constant-time check):
+**Streamable HTTP transport (for Cisco DevNet Web MCP Inspector — zero Python):**
 
 ```bash
-TUL_MCP_TOKEN="<secret>" ./build/tul-netshell --mcp
+./build/tul-netshell --mcp-http 9000
+# Endpoint: http://127.0.0.1:9000/mcp (Transport Type: Streamable HTTP)
+# Health:   curl -i http://127.0.0.1:9000/
+# Probe:    curl -i http://127.0.0.1:9000/mcp   (406 confirms endpoint is up)
+```
+
+Set `TUL_MCP_TOKEN` to require constant-time auth via `params.auth_token` (`stdio`) or `Authorization: Bearer <secret>` (`--mcp-http`):
+
+```bash
+TUL_MCP_TOKEN="<secret>" ./build/tul-netshell --mcp-http 9000
 ```
 
 ## XDP filter

@@ -4,10 +4,18 @@
 #include "os_bridge.h"
 #include "tul_util.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 static int extract_json_str(const char *json, const char *key, char *out, size_t cap)
 {
@@ -76,10 +84,13 @@ static void extract_json_id(const char *json, char *id_out, size_t cap)
     }
 }
 
-static int check_auth_token(const char *line)
+static int check_auth_token_ex(const char *line, const char *bearer_tok)
 {
     const char *expected = getenv("TUL_MCP_TOKEN");
     if (!expected || expected[0] == '\0') {
+        return 1;
+    }
+    if (bearer_tok && bearer_tok[0] != '\0' && tul_ct_streq(expected, bearer_tok)) {
         return 1;
     }
     char got[256];
@@ -100,8 +111,12 @@ static void format_tool_result(const char *id_json, const char *payload_text,
              id_json, is_err ? "true" : "false", esc);
 }
 
-int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
+static int handle_line_internal(const char *line, const char *bearer_tok,
+                                char *resp_out, size_t resp_cap, int *out_unauth)
 {
+    if (out_unauth) {
+        *out_unauth = 0;
+    }
     if (!line || !resp_out || resp_cap == 0) {
         return -1;
     }
@@ -116,15 +131,23 @@ int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
         return 0;
     }
 
-    if (strcmp(method, "notifications/initialized") == 0) {
+    if (strncmp(method, "notifications/", 14U) == 0) {
         resp_out[0] = '\0';
         return 0;
     }
 
-    if (!check_auth_token(line)) {
+    if (!check_auth_token_ex(line, bearer_tok)) {
+        if (out_unauth) {
+            *out_unauth = 1;
+        }
         snprintf(resp_out, resp_cap,
                  "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32001,\"message\":\"Unauthorized: invalid auth_token\"}}",
                  id_json);
+        return 0;
+    }
+
+    if (strcmp(method, "ping") == 0) {
+        snprintf(resp_out, resp_cap, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}", id_json);
         return 0;
     }
 
@@ -150,7 +173,8 @@ int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
                  "{\"name\":\"tul_net_calc\",\"description\":\"CIDR, JA4, S-RTBH, and BGP FlowSpec previews\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"}},\"required\":[\"op\",\"target\"]}},"
                  "{\"name\":\"tul_port_scan\",\"description\":\"Bounded non-blocking TCP port and banner scanner with SHA-256 receipt\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"ports\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"target\",\"ports\"]}},"
                  "{\"name\":\"tul_path_diagnose\",\"description\":\"One-Shot Root Cause path correlation: Netlink route + RPF + optional IOS-XE RESTCONF\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"cisco_resource\":{\"type\":\"string\"}},\"required\":[\"target\"]}},"
-                 "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}}"
+                 "{\"name\":\"tul_acl_audit\",\"description\":\"Offline First-Match ACL dry-run and shadowed/broad rule detector\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"src_ip\":{\"type\":\"string\"},\"dst_ip\":{\"type\":\"string\"},\"proto\":{\"type\":\"string\"},\"dst_port\":{\"type\":\"integer\"},\"rules\":{\"type\":\"string\"}},\"required\":[\"src_ip\",\"dst_ip\",\"proto\",\"dst_port\",\"rules\"]}},"
+                 "{\"name\":\"tul_dns_lookup\",\"description\":\"Native C99 DNS A lookup (getaddrinfo, zero subprocess) with RTT\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hostname\":{\"type\":\"string\"}},\"required\":[\"hostname\"]}}"
                  "]}}",
                  id_json);
         return 0;
@@ -322,6 +346,24 @@ int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
             if (rc != 0) {
                 snprintf(out, sizeof(out), "ACL audit failed");
             }
+        } else if (strcmp(tool, "tul_dns_lookup") == 0) {
+            char host[256] = {0};
+            if (extract_json_str(line, "hostname", host, sizeof(host)) == 0 &&
+                !tul_has_shell_metachar(host)) {
+                char ip[64] = {0};
+                double rtt = 0.0;
+                if (tul_probe_dns(host, ip, sizeof(ip), &rtt) == 0) {
+                    char esc_h[320];
+                    tul_json_escape(host, esc_h, sizeof(esc_h));
+                    snprintf(out, sizeof(out),
+                             "{\"hostname\":\"%s\",\"ipv4\":\"%s\",\"rtt_ms\":%.2f}",
+                             esc_h, ip, rtt);
+                    rc = 0;
+                }
+            }
+            if (rc != 0) {
+                snprintf(out, sizeof(out), "DNS lookup failed");
+            }
         } else {
             snprintf(out, sizeof(out), "Unknown tool: %s", tool);
         }
@@ -334,6 +376,11 @@ int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
              "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}",
              id_json);
     return 0;
+}
+
+int tul_mcp_handle_line(const char *line, char *resp_out, size_t resp_cap)
+{
+    return handle_line_internal(line, NULL, resp_out, resp_cap, NULL);
 }
 
 int tul_mcp_serve_stdio(void)
@@ -354,6 +401,341 @@ int tul_mcp_serve_stdio(void)
             fflush(stdout);
         }
     }
+    return 0;
+}
+
+/* ---- Pure C99 MCP Streamable HTTP (2025-11-25) on 127.0.0.1 ---- */
+
+static volatile sig_atomic_t g_http_stop = 0;
+
+static void http_sig_handler(int sig)
+{
+    (void)sig;
+    g_http_stop = 1;
+}
+
+static int parse_http_header_val(const char *headers, size_t hdr_len,
+                                 const char *name, char *out, size_t cap)
+{
+    size_t nlen = strlen(name);
+    const char *p = headers;
+    const char *end = headers + hdr_len;
+    while (p < end) {
+        const char *eol = memchr(p, '\n', (size_t)(end - p));
+        size_t line_len = eol ? (size_t)(eol - p) : (size_t)(end - p);
+        while (line_len > 0 && (p[line_len - 1U] == '\r' || p[line_len - 1U] == '\n')) {
+            line_len--;
+        }
+        if (line_len > nlen && strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            const char *v = p + nlen + 1U;
+            size_t vlen = line_len - nlen - 1U;
+            while (vlen > 0 && (*v == ' ' || *v == '\t')) {
+                v++;
+                vlen--;
+            }
+            if (vlen >= cap) {
+                vlen = cap - 1U;
+            }
+            memcpy(out, v, vlen);
+            out[vlen] = '\0';
+            return 0;
+        }
+        if (!eol) {
+            break;
+        }
+        p = eol + 1;
+    }
+    return -1;
+}
+
+static int write_http_response(char *out, size_t cap, int status, const char *reason,
+                               const char *content_type, const char *session_id,
+                               const char *body)
+{
+    size_t blen = body ? strlen(body) : 0U;
+    int n = snprintf(out, cap,
+        "HTTP/1.1 %d %s\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %zu\r\n"
+        "Connection: close\r\n"
+        "MCP-Protocol-Version: 2025-11-25\r\n"
+        "%s%s%s"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization\r\n"
+        "Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version\r\n"
+        "\r\n"
+        "%s",
+        status, reason,
+        content_type ? content_type : "application/json",
+        blen,
+        session_id ? "Mcp-Session-Id: " : "",
+        session_id ? session_id : "",
+        session_id ? "\r\n" : "",
+        body ? body : "");
+    return (n > 0 && (size_t)n < cap) ? n : -1;
+}
+
+int tul_mcp_handle_http(const char *raw_req, size_t raw_len, char *http_out, size_t http_cap)
+{
+    if (!raw_req || raw_len == 0 || !http_out || http_cap < 512U) {
+        return -1;
+    }
+
+    const char *hdr_end = strstr(raw_req, "\r\n\r\n");
+    size_t sep_len = 4U;
+    if (!hdr_end) {
+        hdr_end = strstr(raw_req, "\n\n");
+        sep_len = 2U;
+    }
+    if (!hdr_end) {
+        return write_http_response(http_out, http_cap, 400, "Bad Request",
+                                   "application/json", NULL, "{\"error\":\"malformed http headers\"}");
+    }
+    size_t hdr_len = (size_t)(hdr_end - raw_req);
+    const char *body = hdr_end + sep_len;
+    size_t body_avail = (raw_len > hdr_len + sep_len) ? (raw_len - hdr_len - sep_len) : 0U;
+
+    char method[16] = {0}, path[128] = {0};
+    if (sscanf(raw_req, "%15s %127s", method, path) != 2) {
+        return write_http_response(http_out, http_cap, 400, "Bad Request",
+                                   "application/json", NULL, "{\"error\":\"malformed request line\"}");
+    }
+    /* Strip optional query string */
+    char *q = strchr(path, '?');
+    if (q) {
+        *q = '\0';
+    }
+
+    if (strcmp(method, "OPTIONS") == 0) {
+        return write_http_response(http_out, http_cap, 204, "No Content",
+                                   "text/plain", NULL, "");
+    }
+
+    if (strcmp(method, "GET") == 0 && (strcmp(path, "/") == 0 || strcmp(path, "/health") == 0)) {
+        return write_http_response(
+            http_out, http_cap, 200, "OK", "application/json", NULL,
+            "{\"service\":\"tul-netshell\",\"version\":\"2.0.0\","
+            "\"transport\":\"streamable-http\",\"endpoint\":\"/mcp\","
+            "\"tools\":11,\"read_only\":true}");
+    }
+
+    if (strcmp(path, "/mcp") != 0) {
+        return write_http_response(http_out, http_cap, 404, "Not Found",
+                                   "application/json", NULL, "{\"error\":\"not found; use /mcp\"}");
+    }
+
+    if (strcmp(method, "GET") == 0) {
+        return write_http_response(
+            http_out, http_cap, 406, "Not Acceptable", "application/json", NULL,
+            "{\"error\":\"Streamable HTTP MCP endpoint expects POST JSON-RPC 2.0\"}");
+    }
+
+    if (strcmp(method, "DELETE") == 0) {
+        return write_http_response(http_out, http_cap, 204, "No Content",
+                                   "text/plain", NULL, "");
+    }
+
+    if (strcmp(method, "POST") != 0) {
+        return write_http_response(http_out, http_cap, 405, "Method Not Allowed",
+                                   "application/json", NULL, "{\"error\":\"method not allowed\"}");
+    }
+
+    char cl_hdr[32] = {0};
+    size_t body_len = body_avail;
+    if (parse_http_header_val(raw_req, hdr_len, "Content-Length", cl_hdr, sizeof(cl_hdr)) == 0) {
+        long cl = strtol(cl_hdr, NULL, 10);
+        if (cl < 0 || cl > 65535L) {
+            return write_http_response(http_out, http_cap, 413, "Payload Too Large",
+                                       "application/json", NULL, "{\"error\":\"payload too large\"}");
+        }
+        if ((size_t)cl <= body_avail) {
+            body_len = (size_t)cl;
+        }
+    }
+    if (body_len == 0U || body_len >= 16384U) {
+        return write_http_response(http_out, http_cap, 400, "Bad Request",
+                                   "application/json", NULL, "{\"error\":\"empty or oversized JSON body\"}");
+    }
+
+    char *json_body = (char *)malloc(body_len + 1U);
+    if (!json_body) {
+        return -1;
+    }
+    memcpy(json_body, body, body_len);
+    json_body[body_len] = '\0';
+
+    /* Optional HTTP Authorization: Bearer <token> mapped to TUL_MCP_TOKEN */
+    char auth_hdr[300] = {0};
+    const char *bearer = NULL;
+    if (parse_http_header_val(raw_req, hdr_len, "Authorization", auth_hdr, sizeof(auth_hdr)) == 0 &&
+        strncasecmp(auth_hdr, "Bearer ", 7U) == 0) {
+        bearer = auth_hdr + 7U;
+        while (*bearer == ' ' || *bearer == '\t') {
+            bearer++;
+        }
+    }
+
+    char *rpc_resp = (char *)malloc(16384U);
+    if (!rpc_resp) {
+        free(json_body);
+        return -1;
+    }
+    rpc_resp[0] = '\0';
+    int unauth = 0;
+    int rc = handle_line_internal(json_body, bearer, rpc_resp, 16384U, &unauth);
+    free(json_body);
+
+    int out_n = -1;
+    if (rc != 0) {
+        out_n = write_http_response(http_out, http_cap, 500, "Internal Server Error",
+                                    "application/json", NULL, "{\"error\":\"internal rpc error\"}");
+    } else if (unauth) {
+        out_n = write_http_response(http_out, http_cap, 401, "Unauthorized",
+                                    "application/json", NULL, rpc_resp);
+    } else if (rpc_resp[0] == '\0') {
+        out_n = write_http_response(http_out, http_cap, 202, "Accepted",
+                                    "application/json", "tul-netshell-local-v2", "");
+    } else {
+        out_n = write_http_response(http_out, http_cap, 200, "OK",
+                                    "application/json", "tul-netshell-local-v2", rpc_resp);
+    }
+    free(rpc_resp);
+    return out_n;
+}
+
+static int send_all(int fd, const char *buf, size_t len)
+{
+    size_t sent = 0U;
+    while (sent < len) {
+        ssize_t n = send(fd, buf + sent, len - sent, 0);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+int tul_mcp_serve_http(int port)
+{
+    if (port < 1 || port > 65535) {
+        fprintf(stderr, "tul-netshell: invalid HTTP port %d\n", port);
+        return 1;
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = http_sig_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    g_http_stop = 0;
+
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) {
+        perror("socket");
+        return 1;
+    }
+    int one = 1;
+    (void)setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* strictly 127.0.0.1 */
+
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        perror("bind 127.0.0.1");
+        close(srv);
+        return 1;
+    }
+    if (listen(srv, 16) != 0) {
+        perror("listen");
+        close(srv);
+        return 1;
+    }
+
+    fprintf(stderr,
+            "tul-netshell: MCP Streamable HTTP ready at http://127.0.0.1:%d/mcp (read-only, loopback-only)\n",
+            port);
+    fflush(stderr);
+
+    char *req_buf = (char *)malloc(24576U);
+    char *resp_buf = (char *)malloc(24576U);
+    if (!req_buf || !resp_buf) {
+        free(req_buf);
+        free(resp_buf);
+        close(srv);
+        return 1;
+    }
+
+    while (!g_http_stop) {
+        int cli = accept(srv, NULL, NULL);
+        if (cli < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        struct timeval tv;
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        (void)setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        size_t total = 0U;
+        size_t expected_total = 0U;
+        while (total + 1U < 24576U) {
+            ssize_t n = recv(cli, req_buf + total, 24575U - total, 0);
+            if (n <= 0) {
+                break;
+            }
+            total += (size_t)n;
+            req_buf[total] = '\0';
+
+            const char *hend = strstr(req_buf, "\r\n\r\n");
+            size_t sep = 4U;
+            if (!hend) {
+                hend = strstr(req_buf, "\n\n");
+                sep = 2U;
+            }
+            if (hend) {
+                if (expected_total == 0U) {
+                    size_t hlen = (size_t)(hend - req_buf);
+                    char cl_hdr[32] = {0};
+                    long cl = 0;
+                    if (parse_http_header_val(req_buf, hlen, "Content-Length", cl_hdr, sizeof(cl_hdr)) == 0) {
+                        cl = strtol(cl_hdr, NULL, 10);
+                        if (cl < 0 || cl > 20000L) {
+                            cl = 0;
+                        }
+                    }
+                    expected_total = hlen + sep + (size_t)cl;
+                }
+                if (total >= expected_total) {
+                    break;
+                }
+            }
+        }
+
+        if (total > 0U) {
+            int out_len = tul_mcp_handle_http(req_buf, total, resp_buf, 24576U);
+            if (out_len > 0) {
+                (void)send_all(cli, resp_buf, (size_t)out_len);
+            }
+        }
+        close(cli);
+    }
+
+    free(req_buf);
+    free(resp_buf);
+    close(srv);
     return 0;
 }
 

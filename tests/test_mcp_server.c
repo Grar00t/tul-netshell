@@ -36,6 +36,63 @@ int main(void)
         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\",\"params\":{\"auth_token\":\"topsecret\"}}",
         resp, sizeof(resp)) == 0);
     assert(strstr(resp, "tul_interfaces") != NULL);
+    assert(strstr(resp, "tul_dns_lookup") != NULL);
+    unsetenv("TUL_MCP_TOKEN");
+
+    /* Streamable HTTP MCP transport unit + negative tests */
+    char http_resp[24576];
+    const char *req_health = "GET / HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n\r\n";
+    assert(tul_mcp_handle_http(req_health, strlen(req_health), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 200 OK") != NULL);
+    assert(strstr(http_resp, "streamable-http") != NULL);
+
+    const char *req_opt = "OPTIONS /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n\r\n";
+    assert(tul_mcp_handle_http(req_opt, strlen(req_opt), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 204 No Content") != NULL);
+    assert(strstr(http_resp, "Access-Control-Allow-Methods:") != NULL);
+
+    const char *req_get_mcp = "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n\r\n";
+    assert(tul_mcp_handle_http(req_get_mcp, strlen(req_get_mcp), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 406 Not Acceptable") != NULL);
+
+    const char *req_del = "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n\r\n";
+    assert(tul_mcp_handle_http(req_del, strlen(req_del), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 204 No Content") != NULL);
+
+    const char *init_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+    char req_post[1024];
+    snprintf(req_post, sizeof(req_post),
+             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nContent-Type: application/json\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             strlen(init_body), init_body);
+    assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 200 OK") != NULL);
+    assert(strstr(http_resp, "Mcp-Session-Id:") != NULL);
+    assert(strstr(http_resp, "2025-11-25") != NULL);
+
+    const char *notif_body = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
+    snprintf(req_post, sizeof(req_post),
+             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nContent-Length: %zu\r\n\r\n%s",
+             strlen(notif_body), notif_body);
+    assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 202 Accepted") != NULL);
+
+    /* HTTP Bearer auth gate: missing/wrong -> 401, valid -> 200 */
+    setenv("TUL_MCP_TOKEN", "httpsecret42", 1);
+    const char *list_body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}";
+    snprintf(req_post, sizeof(req_post),
+             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nContent-Length: %zu\r\n\r\n%s",
+             strlen(list_body), list_body);
+    assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 401 Unauthorized") != NULL);
+
+    snprintf(req_post, sizeof(req_post),
+             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nAuthorization: Bearer httpsecret42\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             strlen(list_body), list_body);
+    assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 200 OK") != NULL);
+    assert(strstr(http_resp, "tul_dns_lookup") != NULL);
     unsetenv("TUL_MCP_TOKEN");
 
     printf("test_mcp_server: OK\n");
