@@ -220,6 +220,43 @@ static int cli_verify_hostkey(LIBSSH2_SESSION *sess, const char *host, int port,
     return -1;
 }
 
+typedef struct {
+    const char *pass;
+} cli_kbd_ctx_t;
+
+static void cli_kbd_cb(const char *name, int name_len,
+                       const char *instruction, int instruction_len,
+                       int num_prompts,
+                       const LIBSSH2_USERAUTH_KBDINT_PROMPT *prompts,
+                       LIBSSH2_USERAUTH_KBDINT_RESPONSE *responses,
+                       void **abstract)
+{
+    (void)name;
+    (void)name_len;
+    (void)instruction;
+    (void)instruction_len;
+    (void)prompts;
+    if (!abstract || !*abstract || num_prompts <= 0) {
+        return;
+    }
+    const cli_kbd_ctx_t *ctx = (const cli_kbd_ctx_t *)(*abstract);
+    if (!ctx->pass) {
+        return;
+    }
+    size_t plen = strlen(ctx->pass);
+    for (int i = 0; i < num_prompts; ++i) {
+        char *copy = (char *)malloc(plen + 1U);
+        if (!copy) {
+            responses[i].text = NULL;
+            responses[i].length = 0U;
+            continue;
+        }
+        memcpy(copy, ctx->pass, plen + 1U);
+        responses[i].text = copy;
+        responses[i].length = (unsigned int)plen;
+    }
+}
+
 int tul_cisco_cli_show(const char *cmd, char *out, size_t out_cap)
 {
     if (!cmd || !out || out_cap < 256U) {
@@ -266,7 +303,8 @@ int tul_cisco_cli_show(const char *cmd, char *out, size_t out_cap)
         return -1;
     }
 
-    LIBSSH2_SESSION *sess = libssh2_session_init();
+    cli_kbd_ctx_t kbd_ctx = { pass };
+    LIBSSH2_SESSION *sess = libssh2_session_init_ex(NULL, NULL, NULL, &kbd_ctx);
     if (!sess) {
         close(sock);
         libssh2_exit();
@@ -298,9 +336,18 @@ int tul_cisco_cli_show(const char *cmd, char *out, size_t out_cap)
                                                       privkey, pass ? pass : "");
     } else {
         auth_rc = libssh2_userauth_password(sess, user, pass);
+        if (auth_rc != 0) {
+            auth_rc = libssh2_userauth_keyboard_interactive(sess, user, cli_kbd_cb);
+        }
     }
     if (auth_rc != 0) {
-        snprintf(out, out_cap, "{\"error\":\"SSH authentication failed\"}");
+        char *emsg = NULL;
+        int ecode = libssh2_session_last_error(sess, &emsg, NULL, 0);
+        char eesc[256];
+        tul_json_escape(emsg ? emsg : "unknown", eesc, sizeof(eesc));
+        snprintf(out, out_cap,
+                 "{\"error\":\"SSH authentication failed\",\"ssh_rc\":%d,\"detail\":\"%s\"}",
+                 ecode, eesc);
         goto cleanup;
     }
 
