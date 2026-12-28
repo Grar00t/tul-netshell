@@ -17,6 +17,14 @@ int main(void)
                             out, sizeof(out), 1) == 0);
     assert(strstr(out, "\"verdict\":\"permit\"") != NULL);
 
+    /* Help command (text + JSON + cisco subtopic) */
+    assert(tul_exec_command("help", out, sizeof(out), 0) == 0);
+    assert(strstr(out, "upnp") != NULL && strstr(out, "latency") != NULL);
+    assert(tul_exec_command("help", out, sizeof(out), 1) == 0);
+    assert(strstr(out, "\"commands\":[") != NULL);
+    assert(tul_exec_command("help cisco", out, sizeof(out), 0) == 0);
+    assert(strstr(out, "netconf") != NULL);
+
     /* VRP-style view separation: user-view denies diag-* commands */
     tul_view_t view = TUL_VIEW_USER;
     assert(tul_exec_command_view("view", &view, out, sizeof(out), 0) == 0);

@@ -19,8 +19,11 @@ int tul_format_watch_frame(const tul_iface_t *prev_if, int prev_n,
                            const char *rtt_target, double rtt_ms, int rtt_ok,
                            uint64_t retrans_delta, uint64_t softnet_drop_delta,
                            char *out, size_t out_cap);
+void tul_print_skull_banner(int use_color, const char *subtitle);
+void tul_print_colorized(const char *text, int use_color);
 int tul_run_watch(int interval_ms, const char *rtt_target);
 int tul_run_tui(void);
+int tul_run_shell(int use_color);
 
 #endif /* TUL_TUI_H */
 

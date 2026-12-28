@@ -32,6 +32,9 @@ typedef struct {
 int tul_probe_dns(const char *hostname, char *ip_out, size_t ip_cap, double *rtt_ms);
 int tul_probe_port(const char *host, uint16_t port, int timeout_ms, double *rtt_ms);
 int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_cap, int as_json);
+int tul_probe_upnp_igd(const char *custom_host, int check_ext, char *out, size_t out_cap, int as_json);
+int tul_probe_latency(const char *host, uint16_t port, int count, int timeout_ms,
+                      char *out, size_t out_cap, int as_json);
 int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, size_t out_cap);
 int tul_run_target_audit(const char *target, const char *ports_spec, int timeout_ms,
                          char *out, size_t out_cap, int as_json);

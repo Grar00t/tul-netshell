@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void print_usage(void)
 {
-    printf("Usage: tul-netshell [--cmd \"<command>\" [--diagnose] [--json]] [--watch [ms] [target]] [--mcp] [--mcp-http [port]] [--help]\n");
+    printf("Usage: tul-netshell [--shell] [--tui] [--cmd \"<command>\" [--diagnose] [--json]]\n"
+           "                    [--watch [ms] [target]] [--no-color] [--banner]\n"
+           "                    [--mcp] [--mcp-http [port]] [--help]\n");
 }
 
 int main(int argc, char **argv)
@@ -21,6 +24,9 @@ int main(int argc, char **argv)
     int mcp_mode = 0;
     int mcp_http = 0;
     int http_port = 9000;
+    int tui_mode = 0;
+    int banner_only = 0;
+    int no_color = (getenv("NO_COLOR") != NULL) ? 1 : 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--mcp") == 0) {
@@ -34,6 +40,14 @@ int main(int argc, char **argv)
             as_json = 1;
         } else if (strcmp(argv[i], "--diagnose") == 0) {
             diag_mode = 1;
+        } else if (strcmp(argv[i], "--no-color") == 0) {
+            no_color = 1;
+        } else if (strcmp(argv[i], "--tui") == 0) {
+            tui_mode = 1;
+        } else if (strcmp(argv[i], "--shell") == 0) {
+            tui_mode = 0;
+        } else if (strcmp(argv[i], "--banner") == 0) {
+            banner_only = 1;
         } else if (strcmp(argv[i], "--watch") == 0) {
             watch_mode = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -53,11 +67,17 @@ int main(int argc, char **argv)
         }
     }
 
+    int use_color = (!no_color && isatty(STDOUT_FILENO)) ? 1 : 0;
+
     if (mcp_http) {
         return tul_mcp_serve_http(http_port);
     }
     if (mcp_mode) {
         return tul_mcp_serve_stdio();
+    }
+    if (banner_only) {
+        tul_print_skull_banner(use_color, "TUL-NETSHELL // BGP & KERNEL OPS CONSOLE");
+        return 0;
     }
     if (watch_mode) {
         return tul_run_watch(watch_ms, watch_target);
@@ -66,9 +86,20 @@ int main(int argc, char **argv)
         char out[16384];
         tul_view_t view = diag_mode ? TUL_VIEW_DIAGNOSE : TUL_VIEW_USER;
         int rc = tul_exec_command_view(cmd, &view, out, sizeof(out), as_json);
-        printf("%s\n", out);
+        if (!as_json && use_color) {
+            if (strncmp(cmd, "rtbh ", 5) == 0 || strncmp(cmd, "flowspec ", 9) == 0) {
+                tul_print_skull_banner(1, "READ-ONLY MITIGATION PREVIEW (NO DEVICE PUSH)");
+            }
+            tul_print_colorized(out, 1);
+            printf("\n");
+        } else {
+            printf("%s\n", out);
+        }
         return (rc == 0) ? 0 : 1;
     }
-    return tul_run_tui();
+    if (tui_mode) {
+        return tul_run_tui();
+    }
+    return tul_run_shell(use_color);
 }
 

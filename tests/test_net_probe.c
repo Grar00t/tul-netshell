@@ -40,6 +40,12 @@ int main(void)
     assert(tul_format_scan_report(&rep, jout, sizeof(jout), 1) == 0);
     assert(strstr(jout, "\"state\":\"open\"") != NULL);
 
+    /* Real multi-sample TCP latency probe against loopback listener */
+    char lat_json[1024];
+    assert(tul_probe_latency("127.0.0.1", open_port, 3, 500, lat_json, sizeof(lat_json), 1) == 0);
+    assert(strstr(lat_json, "\"sent\":3,\"received\":3") != NULL);
+    assert(strstr(lat_json, "\"jitter_ms\":") != NULL);
+
     close(lfd);
     printf("test_net_probe: OK\n");
     return 0;

@@ -1,6 +1,7 @@
 #include "term_raw.h"
 
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -62,5 +63,55 @@ int tul_term_read_key_timeout(int timeout_ms)
         return tul_term_read_key();
     }
     return -1;
+}
+
+int tul_term_read_event(void)
+{
+    int k = tul_term_read_key();
+    if (k != 27) {
+        return k;
+    }
+    int n1 = tul_term_read_key_timeout(35);
+    if (n1 <= 0) {
+        return TUL_KEY_ESC;
+    }
+    if (n1 == '[') {
+        int n2 = tul_term_read_key_timeout(35);
+        if (n2 <= 0) {
+            return TUL_KEY_ESC;
+        }
+        if (n2 == 'A') return TUL_KEY_UP;
+        if (n2 == 'B') return TUL_KEY_DOWN;
+        if (n2 == 'C') return TUL_KEY_RIGHT;
+        if (n2 == 'D') return TUL_KEY_LEFT;
+        if (n2 == 'H') return TUL_KEY_HOME;
+        if (n2 == 'F') return TUL_KEY_END;
+        if (n2 >= '1' && n2 <= '9') {
+            int n3 = tul_term_read_key_timeout(35);
+            if (n3 == '~') {
+                if (n2 == '1' || n2 == '7') return TUL_KEY_HOME;
+                if (n2 == '3') return TUL_KEY_DELETE;
+                if (n2 == '4' || n2 == '8') return TUL_KEY_END;
+            }
+        }
+    } else if (n1 == 'O') {
+        int n2 = tul_term_read_key_timeout(35);
+        if (n2 == 'H') return TUL_KEY_HOME;
+        if (n2 == 'F') return TUL_KEY_END;
+    }
+    return TUL_KEY_ESC;
+}
+
+void tul_term_get_size(int *cols, int *rows)
+{
+    int c = 100;
+    int r = 30;
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
+        if (ws.ws_col >= 40) c = (int)ws.ws_col;
+        if (ws.ws_row >= 12) r = (int)ws.ws_row;
+    }
+    if (cols) *cols = c;
+    if (rows) *rows = r;
 }
 
