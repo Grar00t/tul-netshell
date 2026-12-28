@@ -306,7 +306,12 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
         free(tresp);
         if (!tok_ok) {
             wipe_mem(token, sizeof(token));
-            snprintf(out, out_cap, "{\"error\":\"DNAC token auth failed (http=%ld)\"}", tcode);
+            if (tres != CURLE_OK) {
+                snprintf(out, out_cap, "{\"error\":\"DNAC token auth failed: %s\"}",
+                         curl_easy_strerror(tres));
+            } else {
+                snprintf(out, out_cap, "{\"error\":\"DNAC token auth failed (http=%ld)\"}", tcode);
+            }
             return -1;
         }
     }
