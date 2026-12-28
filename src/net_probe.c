@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -97,16 +98,9 @@ int tul_parse_port_list(const char *spec, uint16_t *ports, int max_ports, int *o
     return (*out_count > 0) ? 0 : -1;
 }
 
-static void peek_banner(int fd, char *banner, size_t cap)
+static void read_banner_now(int fd, char *banner, size_t cap)
 {
     banner[0] = '\0';
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    if (poll(&pfd, 1, 150) <= 0 || !(pfd.revents & POLLIN)) {
-        return;
-    }
     uint8_t raw[128];
     ssize_t n = recv(fd, raw, sizeof(raw) - 1U, 0);
     if (n <= 0) {
@@ -123,6 +117,59 @@ static void peek_banner(int fd, char *banner, size_t cap)
         }
     }
     banner[j] = '\0';
+}
+
+static void collect_banners(int *open_fds, const int *open_idx, int open_cnt,
+                            tul_scan_report_t *report)
+{
+    if (open_cnt <= 0) {
+        return;
+    }
+    struct pollfd bpfds[32];
+    int bdone[32];
+    for (int i = 0; i < open_cnt; ++i) {
+        bpfds[i].fd = open_fds[i];
+        bpfds[i].events = POLLIN;
+        bpfds[i].revents = 0;
+        bdone[i] = 0;
+    }
+    double bdeadline = monotonic_ms() + 150.0;
+    for (;;) {
+        int active = 0;
+        for (int i = 0; i < open_cnt; ++i) {
+            if (!bdone[i]) {
+                active++;
+            }
+        }
+        if (active == 0) {
+            break;
+        }
+        int rem = (int)(bdeadline - monotonic_ms());
+        if (rem <= 0) {
+            break;
+        }
+        int pr = poll(bpfds, (nfds_t)open_cnt, rem);
+        if (pr <= 0) {
+            break;
+        }
+        for (int i = 0; i < open_cnt; ++i) {
+            if (bdone[i] || bpfds[i].revents == 0) {
+                continue;
+            }
+            if (bpfds[i].revents & POLLIN) {
+                read_banner_now(open_fds[i],
+                                report->results[open_idx[i]].banner,
+                                sizeof(report->results[open_idx[i]].banner));
+            }
+            bpfds[i].fd = -1;
+            bdone[i] = 1;
+        }
+    }
+    for (int i = 0; i < open_cnt; ++i) {
+        if (open_fds[i] >= 0) {
+            close(open_fds[i]);
+        }
+    }
 }
 
 int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
@@ -161,6 +208,9 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
             batch = max_concurrency;
         }
         int fds[32];
+        int open_fds[32];
+        int open_idx[32];
+        int open_cnt = 0;
         double start_t[32];
         int done[32];
         struct pollfd pfds[32];
@@ -192,9 +242,9 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
             if (rc == 0) {
                 report->results[base + i].state = TUL_PORT_OPEN;
                 report->results[base + i].rtt_ms = monotonic_ms() - start_t[i];
-                peek_banner(fd, report->results[base + i].banner,
-                            sizeof(report->results[base + i].banner));
-                close(fd);
+                open_fds[open_cnt] = fd;
+                open_idx[open_cnt] = base + i;
+                open_cnt++;
                 done[i] = 1;
             } else if (errno != EINPROGRESS) {
                 report->results[base + i].state = TUL_PORT_CLOSED;
@@ -226,6 +276,7 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
             if (pr <= 0) {
                 break;
             }
+            double now = monotonic_ms();
             for (int i = 0; i < batch; ++i) {
                 if (done[i] || pfds[i].revents == 0) {
                     continue;
@@ -234,14 +285,15 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
                 socklen_t elen = sizeof(err);
                 if (getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
                     report->results[base + i].state = TUL_PORT_OPEN;
-                    report->results[base + i].rtt_ms = monotonic_ms() - start_t[i];
-                    peek_banner(fds[i], report->results[base + i].banner,
-                                sizeof(report->results[base + i].banner));
+                    report->results[base + i].rtt_ms = now - start_t[i];
+                    open_fds[open_cnt] = fds[i];
+                    open_idx[open_cnt] = base + i;
+                    open_cnt++;
                 } else {
                     report->results[base + i].state = TUL_PORT_CLOSED;
-                    report->results[base + i].rtt_ms = monotonic_ms() - start_t[i];
+                    report->results[base + i].rtt_ms = now - start_t[i];
+                    close(fds[i]);
                 }
-                close(fds[i]);
                 fds[i] = -1;
                 pfds[i].fd = -1;
                 done[i] = 1;
@@ -255,6 +307,7 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
                 close(fds[i]);
             }
         }
+        collect_banners(open_fds, open_idx, open_cnt, report);
     }
 
     for (int i = 0; i < report->port_count; ++i) {
@@ -368,24 +421,66 @@ int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_
     }
 
     int ssdp_hit = 0;
+    char ssdp_server[128] = "";
+    char ssdp_location[192] = "";
     int sfd = socket(AF_INET, SOCK_DGRAM, 0);
     if (sfd >= 0) {
         struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 300000;
+        tv.tv_sec = 1;
+        tv.tv_usec = 100000;
         setsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        const char *msg =
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+            "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+        int sent = 0;
         struct sockaddr_in mcast;
         memset(&mcast, 0, sizeof(mcast));
         mcast.sin_family = AF_INET;
         mcast.sin_port = htons(1900);
         inet_pton(AF_INET, "239.255.255.250", &mcast.sin_addr);
-        const char *msg =
-            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
-            "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
         if (sendto(sfd, msg, strlen(msg), 0, (struct sockaddr *)&mcast, sizeof(mcast)) > 0) {
-            char rbuf[512];
-            if (recvfrom(sfd, rbuf, sizeof(rbuf) - 1U, 0, NULL, NULL) > 0) {
+            sent = 1;
+        }
+        uint32_t gw_ip = 0;
+        if (tul_parse_ipv4(gw, &gw_ip) == 0) {
+            struct sockaddr_in ucast;
+            memset(&ucast, 0, sizeof(ucast));
+            ucast.sin_family = AF_INET;
+            ucast.sin_port = htons(1900);
+            ucast.sin_addr.s_addr = htonl(gw_ip);
+            if (sendto(sfd, msg, strlen(msg), 0, (struct sockaddr *)&ucast, sizeof(ucast)) > 0) {
+                sent = 1;
+            }
+        }
+        if (sent) {
+            char rbuf[1024];
+            ssize_t rn = recvfrom(sfd, rbuf, sizeof(rbuf) - 1U, 0, NULL, NULL);
+            if (rn > 0) {
+                rbuf[rn] = '\0';
                 ssdp_hit = 1;
+                char *line = rbuf;
+                while (line && *line) {
+                    char *eol = strstr(line, "\r\n");
+                    if (!eol) {
+                        eol = strchr(line, '\n');
+                    }
+                    if (eol) {
+                        *eol = '\0';
+                    }
+                    if (strncasecmp(line, "SERVER:", 7) == 0 && ssdp_server[0] == '\0') {
+                        const char *v = line + 7;
+                        while (*v == ' ' || *v == '\t') v++;
+                        snprintf(ssdp_server, sizeof(ssdp_server), "%.127s", v);
+                    } else if (strncasecmp(line, "LOCATION:", 9) == 0 && ssdp_location[0] == '\0') {
+                        const char *v = line + 9;
+                        while (*v == ' ' || *v == '\t') v++;
+                        snprintf(ssdp_location, sizeof(ssdp_location), "%.191s", v);
+                    }
+                    if (!eol) {
+                        break;
+                    }
+                    line = (eol[1] == '\n') ? (eol + 2) : (eol + 1);
+                }
             }
         }
         close(sfd);
@@ -425,17 +520,32 @@ int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_
     tul_sha256_hex((const uint8_t *)body, strlen(body), sha);
 
     if (as_json) {
+        char e_srv[256], e_loc[384];
+        tul_json_escape(ssdp_server, e_srv, sizeof(e_srv));
+        tul_json_escape(ssdp_location, e_loc, sizeof(e_loc));
         snprintf(out, out_cap,
-                 "{\"gateway\":\"%s\",\"upnp_ssdp\":%s,\"external_ip\":\"%s\","
+                 "{\"gateway\":\"%s\",\"upnp_ssdp\":%s,\"upnp_server\":\"%s\","
+                 "\"upnp_location\":\"%s\",\"external_ip\":\"%s\","
                  "\"cgnat_detected\":%s,\"sha256\":\"%s\"}",
-                 gw, ssdp_hit ? "true" : "false", ext_ip,
+                 gw, ssdp_hit ? "true" : "false", e_srv, e_loc, ext_ip,
                  cgnat ? "true" : "false", sha);
     } else {
-        snprintf(out, out_cap,
-                 "Gateway:     %s\nUPnP SSDP:   %s\nExternal IP: %s\n"
-                 "CGNAT:       %s\nSHA-256:     %s",
-                 gw, ssdp_hit ? "discovered" : "none", ext_ip,
-                 cgnat ? "YES (100.64.0.0/10)" : "no", sha);
+        if (ssdp_hit && (ssdp_server[0] || ssdp_location[0])) {
+            snprintf(out, out_cap,
+                     "Gateway:       %s\nUPnP SSDP:     discovered\n"
+                     "UPnP Server:   %s\nUPnP Location: %s\n"
+                     "External IP:   %s\nCGNAT:         %s\nSHA-256:       %s",
+                     gw,
+                     ssdp_server[0] ? ssdp_server : "-",
+                     ssdp_location[0] ? ssdp_location : "-",
+                     ext_ip, cgnat ? "YES (100.64.0.0/10)" : "no", sha);
+        } else {
+            snprintf(out, out_cap,
+                     "Gateway:     %s\nUPnP SSDP:   %s\nExternal IP: %s\n"
+                     "CGNAT:       %s\nSHA-256:     %s",
+                     gw, ssdp_hit ? "discovered" : "none", ext_ip,
+                     cgnat ? "YES (100.64.0.0/10)" : "no", sha);
+        }
     }
     return 0;
 }
