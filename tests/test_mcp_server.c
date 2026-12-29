@@ -103,7 +103,7 @@ int main(void)
     assert(strstr(http_resp, "tul_cisco_cloud") != NULL);
     unsetenv("TUL_MCP_TOKEN");
 
-    /* Trailing-slash /mcp/ compatibility (matches Cisco ISE MCP & Claude Code configs) */
+    /* Trailing-slash /mcp/ compatibility (matches Cisco ISE & standard MCP client configs) */
     snprintf(req_post, sizeof(req_post),
              "POST /mcp/ HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nContent-Length: %zu\r\n\r\n%s",
              strlen(init_body), init_body);
