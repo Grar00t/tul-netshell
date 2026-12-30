@@ -176,6 +176,93 @@ int main(void)
     assert(strstr(resp, "\"isError\":true") != NULL);
     assert(strstr(resp, "MISSING_HOST") != NULL);
 
+    /* Regression: tul_audit empty target, JSON int overflow/bare minus, spoofed key inside string */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_audit\","
+        "\"arguments\":{\"target\":\"\"}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "invalid target") != NULL);
+
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_acl_audit\","
+        "\"arguments\":{\"src_ip\":\"192.168.1.5\",\"dst_ip\":\"10.0.0.8\",\"proto\":\"tcp\","
+        "\"dst_port\":999999999999999999999,\"rules\":\"permit:tcp:0.0.0.0/0:10.0.0.0/8:443\"}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "missing_or_invalid_params") != NULL);
+
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_acl_audit\","
+        "\"arguments\":{\"src_ip\":\"192.168.1.5\",\"dst_ip\":\"10.0.0.8\",\"proto\":\"tcp\","
+        "\"dst_port\":-,\"rules\":\"permit:tcp:0.0.0.0/0:10.0.0.0/8:443\"}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":16,\"note\":\"\\\"method\\\":\\\"ping\\\"\"}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "-32600") != NULL);
+
+    /* Regression: tiny response buffer fails closed without snprintf underflow */
+    char tiny_resp[32];
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/list\",\"params\":{}}",
+        tiny_resp, sizeof(tiny_resp)) != 0);
+
+    /* Regression: notifications/ gated by TUL_MCP_TOKEN & wrong Bearer fails closed */
+    setenv("TUL_MCP_TOKEN", "strict-token-99", 1);
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "Unauthorized") != NULL);
+
+    const char *body_with_tok =
+        "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"ping\",\"params\":{\"auth_token\":\"strict-token-99\"}}";
+    snprintf(req_post, sizeof(req_post),
+             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nAuthorization: Bearer wrong-token\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             strlen(body_with_tok), body_with_tok);
+    assert(tul_mcp_handle_http(req_post, strlen(req_post), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 401 Unauthorized") != NULL);
+    unsetenv("TUL_MCP_TOKEN");
+
+    /* Regression: HTTP framing hardening (bad/dup Content-Length, truncated body, TE, NUL, oversized hdr) */
+    const char *bad_cl = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10abc\r\n\r\n{\"a\":1}";
+    assert(tul_mcp_handle_http(bad_cl, strlen(bad_cl), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 400 Bad Request") != NULL);
+
+    const char *dup_cl = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}";
+    assert(tul_mcp_handle_http(dup_cl, strlen(dup_cl), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 400 Bad Request") != NULL);
+
+    const char *short_body = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n{\"id\":1}";
+    assert(tul_mcp_handle_http(short_body, strlen(short_body), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 400 Bad Request") != NULL);
+
+    const char *big_cl = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 20000\r\n\r\n{}";
+    assert(tul_mcp_handle_http(big_cl, strlen(big_cl), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 413 Payload Too Large") != NULL);
+
+    const char *te_req = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+    assert(tul_mcp_handle_http(te_req, strlen(te_req), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 400 Bad Request") != NULL);
+
+    const char bad_nul[] = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 3\r\n\r\n{\0}";
+    assert(tul_mcp_handle_http(bad_nul, sizeof(bad_nul) - 1U, http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 400 Bad Request") != NULL);
+
+    char huge_auth_req[1024];
+    char big_tok[600];
+    memset(big_tok, 'A', sizeof(big_tok) - 1U);
+    big_tok[sizeof(big_tok) - 1U] = '\0';
+    snprintf(huge_auth_req, sizeof(huge_auth_req),
+             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             big_tok, strlen(init_body), init_body);
+    assert(tul_mcp_handle_http(huge_auth_req, strlen(huge_auth_req), http_resp, sizeof(http_resp)) > 0);
+    assert(strstr(http_resp, "HTTP/1.1 400 Bad Request") != NULL);
+
     printf("test_mcp_server: OK\n");
     return 0;
 }

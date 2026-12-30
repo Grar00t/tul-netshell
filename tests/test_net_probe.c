@@ -79,6 +79,21 @@ int main(void)
     assert(tul_probe_tls_cert("127.0.0.1", (int)open_port, 1, tls_out, sizeof(tls_out)) != 0);
     assert(strstr(tls_out, "\"code\":\"TLS_HANDSHAKE_FAILED\"") != NULL);
 
+    /* Regression: port list empty tokens & trailing garbage rejected */
+    assert(tul_parse_port_list("80,,443", parsed, TUL_MAX_SCAN_PORTS, &count) != 0);
+    assert(tul_parse_port_list(",80", parsed, TUL_MAX_SCAN_PORTS, &count) != 0);
+    assert(tul_parse_port_list("80,", parsed, TUL_MAX_SCAN_PORTS, &count) != 0);
+    assert(tul_parse_port_list("80abc", parsed, TUL_MAX_SCAN_PORTS, &count) != 0);
+
+    /* Regression: tiny buffer in tul_format_scan_report fails closed without overflow */
+    char tiny_scan[24];
+    assert(tul_format_scan_report(&rep, tiny_scan, sizeof(tiny_scan), 1) != 0);
+
+    /* Regression: tul_run_target_audit fails closed with error JSON on empty target */
+    char aud_err[512];
+    assert(tul_run_target_audit("", NULL, 200, aud_err, sizeof(aud_err), 1) != 0);
+    assert(strstr(aud_err, "invalid target") != NULL);
+
     printf("test_net_probe: OK\n");
     return 0;
 }

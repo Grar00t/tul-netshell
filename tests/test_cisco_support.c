@@ -69,6 +69,15 @@ int main(void)
     assert(strstr(out, "https://") != NULL);
     unsetenv("CISCO_API_TOKEN_URL");
 
+    /* 6. Regression: truncated access_token fails closed and wipes buffer */
+    char small_tok[16];
+    memset(small_tok, 'X', sizeof(small_tok));
+    assert(tul_support_extract_token("{\"access_token\":\"0123456789abcdef0123456789\"}",
+                                     small_tok, sizeof(small_tok)) != 0);
+    for (size_t i = 0U; i < sizeof(small_tok); ++i) {
+        assert(small_tok[i] == 0);
+    }
+
     printf("test_cisco_support: OK\n");
     return 0;
 }

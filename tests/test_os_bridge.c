@@ -101,6 +101,21 @@ int main(void)
     assert(strcmp(xlo.ifname, "lo") == 0);
     assert(tul_get_xdp_status("no_such_iface_xyz", &xlo) != 0);
 
+    /* Regression: stray line before paired /proc section must not desync parser,
+     * uint64 > LLONG_MAX parses accurately, negative -1 clamps to 0, trailing garbage rejected */
+    const char *desync_netstat =
+        "STRAY_GARBAGE_LINE\n"
+        "IpExt: InOctets OutOctets InNoRoutes\n"
+        "IpExt: 10000000000000000000 -1 42junk\n";
+    tul_netstat_ext_t dn;
+    assert(tul_parse_netstat_buf(desync_netstat, &dn) == 0);
+    assert(dn.ip_in_octets == 10000000000000000000ULL);
+    assert(dn.ip_out_octets == 0ULL);
+    assert(dn.ip_in_no_routes == 0ULL);
+
+    /* Regression: negative hex in softnet_stat rejected instead of wrapping to UINT64_MAX */
+    assert(tul_parse_softnet_buf("-1 0 0\n", pcpu, 4, &pcnt) != 0);
+
     printf("test_os_bridge: OK\n");
     return 0;
 }

@@ -77,6 +77,25 @@ int main(void)
     assert(tul_netconf_query("get", "interfaces", out, sizeof(out)) != 0);
     assert(strstr(out, "TUL_NETCONF_HOST") != NULL);
 
+    /* 6. Regression: RFC 6242 1.1 trailing garbage after end-of-chunks rejected;
+     * additional write/lock ops rejected; invalid TUL_NETCONF_PORT rejected */
+    const char *bad_trail = "\n#4\n<ok/\n#1\n>\n##\nEXTRA";
+    assert(tul_netconf_unframe_11(bad_trail, strlen(bad_trail), out, sizeof(out)) < 0);
+    assert(tul_netconf_build_readonly_rpc("lock", "interfaces", 9U, buf, sizeof(buf)) != 0);
+    assert(tul_netconf_build_readonly_rpc("discard-changes", NULL, 10U, buf, sizeof(buf)) != 0);
+    assert(tul_netconf_build_readonly_rpc("kill-session", NULL, 11U, buf, sizeof(buf)) != 0);
+
+    setenv("TUL_NETCONF_HOST", "127.0.0.1", 1);
+    setenv("TUL_NETCONF_USER", "ops", 1);
+    setenv("TUL_NETCONF_PASS", "pw", 1);
+    setenv("TUL_NETCONF_PORT", "830abc", 1);
+    assert(tul_netconf_query("get", "interfaces", out, sizeof(out)) != 0);
+    assert(strstr(out, "TUL_NETCONF_PORT") != NULL);
+    unsetenv("TUL_NETCONF_HOST");
+    unsetenv("TUL_NETCONF_USER");
+    unsetenv("TUL_NETCONF_PASS");
+    unsetenv("TUL_NETCONF_PORT");
+
     printf("test_netconf_ssh: OK\n");
     return 0;
 }

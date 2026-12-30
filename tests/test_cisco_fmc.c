@@ -77,6 +77,22 @@ int main(void)
     unsetenv("FMC_HOST");
     unsetenv("FMC_CA_BUNDLE");
 
+    /* 5. Regression: FMC port injection & oversized token fail-closed */
+    setenv("FMC_HOST", "127.0.0.1", 1);
+    setenv("FMC_PORT", "443/evil", 1);
+    assert(tul_fmc_query("server-version", NULL, NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "FMC_PORT") != NULL);
+    unsetenv("FMC_PORT");
+
+    char big_fmc_tok[300];
+    memset(big_fmc_tok, 'T', sizeof(big_fmc_tok) - 1U);
+    big_fmc_tok[sizeof(big_fmc_tok) - 1U] = '\0';
+    setenv("FMC_ACCESS_TOKEN", big_fmc_tok, 1);
+    assert(tul_fmc_query("server-version", NULL, NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "FMC_ACCESS_TOKEN") != NULL);
+    unsetenv("FMC_ACCESS_TOKEN");
+    unsetenv("FMC_HOST");
+
     printf("test_cisco_fmc: OK\n");
     return 0;
 }

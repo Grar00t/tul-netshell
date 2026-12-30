@@ -1,6 +1,7 @@
 #include "term_raw.h"
 
 #include <poll.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -107,6 +108,7 @@ void tul_term_get_size(int *cols, int *rows)
     int c = 100;
     int r = 30;
     struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
         if (ws.ws_col >= 40) c = (int)ws.ws_col;
         if (ws.ws_row >= 12) r = (int)ws.ws_row;

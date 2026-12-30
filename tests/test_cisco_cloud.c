@@ -79,6 +79,22 @@ int main(void)
 
     assert(tul_cloud_query("unknown-op", NULL, NULL, NULL, out, sizeof(out), &code) != 0);
 
+    /* 5. Regression: DNAC port injection & truncated token buffer wipe */
+    setenv("DNAC_HOST", "127.0.0.1", 1);
+    setenv("DNAC_PORT", "443/evil", 1);
+    assert(tul_cloud_query("dnac-devices", NULL, NULL, NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "DNAC_PORT") != NULL);
+    unsetenv("DNAC_PORT");
+    unsetenv("DNAC_HOST");
+
+    char small_dtok[16];
+    memset(small_dtok, 'Y', sizeof(small_dtok));
+    assert(tul_dnac_extract_token("{\"Token\":\"0123456789abcdef0123456789\"}",
+                                  small_dtok, sizeof(small_dtok)) != 0);
+    for (size_t i = 0U; i < sizeof(small_dtok); ++i) {
+        assert(small_dtok[i] == 0);
+    }
+
     printf("test_cisco_cloud: OK\n");
     return 0;
 }

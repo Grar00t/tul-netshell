@@ -115,6 +115,52 @@ int main(void)
     assert(tul_parse_acl_rules_ex("", rules, TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
     assert(strstr(err_json, "\"code\":\"empty_ruleset\"") != NULL);
 
+    /* Oversized ACL spec diagnostic */
+    char huge_spec[4200];
+    memset(huge_spec, 'a', sizeof(huge_spec) - 1U);
+    huge_spec[sizeof(huge_spec) - 1U] = '\0';
+    assert(tul_parse_acl_rules_ex(huge_spec, rules, TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"spec_too_large\"") != NULL);
+
+    /* 5-tuple invalid protocol/IP/port diagnostics */
+    assert(tul_parse_acl_rules(spec, rules, TUL_MAX_ACL_RULES, &rcount) == 0);
+    assert(tul_acl_audit_and_simulate_ex(rules, rcount, "192.168.1.10", "10.0.0.5", "gre", 443,
+                                         &aud, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_protocol\"") != NULL);
+    assert(tul_acl_audit_and_simulate_ex(rules, rcount, "bad-ip", "10.0.0.5", "tcp", 443,
+                                         &aud, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_src_ip\"") != NULL);
+    assert(tul_acl_audit_and_simulate_ex(rules, rcount, "192.168.1.10", "10.0.0.5", "tcp", 70000,
+                                         &aud, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_dst_port\"") != NULL);
+
+    /* Regression: JA4 injection rejection, base64 overflow guard, json_escape boundary, wipe & append */
+    assert(tul_decode_ja4("t13d1516\"2_8daaf6152771_e5627efa2ab1", &ja4) != 0);
+    assert(tul_decode_ja4("x13d1516h2_8daaf6152771_e5627efa2ab1", &ja4) != 0);
+    assert(tul_decode_ja4("t13d1516h2_zzzzzzzzzzzz_e5627efa2ab1", &ja4) != 0);
+
+    char b64_buf[16];
+    assert(tul_base64_encode((const uint8_t *)"a", (size_t)-1, b64_buf, sizeof(b64_buf)) != 0);
+
+    char esc2[2];
+    tul_json_escape("A", esc2, sizeof(esc2));
+    assert(strcmp(esc2, "A") == 0);
+    char esc3[3];
+    tul_json_escape("\"", esc3, sizeof(esc3));
+    assert(strcmp(esc3, "\\\"") == 0);
+
+    char secret_buf[16] = "topsecret123456";
+    tul_secure_wipe(secret_buf, sizeof(secret_buf));
+    for (size_t i = 0U; i < sizeof(secret_buf); ++i) {
+        assert(secret_buf[i] == 0);
+    }
+
+    char app_buf[10];
+    size_t app_pos = 0U;
+    assert(tul_append_fmt(app_buf, sizeof(app_buf), &app_pos, "hello") == 0);
+    assert(tul_append_fmt(app_buf, sizeof(app_buf), &app_pos, "world12345") != 0);
+    assert(app_pos == sizeof(app_buf) - 1U && app_buf[app_pos] == '\0');
+
     printf("test_tul_util: OK\n");
     return 0;
 }

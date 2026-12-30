@@ -1,4 +1,5 @@
 #include "cisco_ise.h"
+#include "cisco_restconf.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -103,6 +104,31 @@ int main(void)
     assert(strstr(out, "X-ISE-Authorization") != NULL);
     unsetenv("ISE_IP");
     unsetenv("ISE_REQUIRE_PER_USER_CREDENTIAL");
+
+    /* 6. Regression: ISE port injection & userinfo host rejection */
+    setenv("ISE_IP", "user@127.0.0.1", 1);
+    assert(tul_ise_query("deployment-nodes", NULL, NULL, out, sizeof(out), &code) != 0);
+    setenv("ISE_IP", "127.0.0.1", 1);
+    setenv("API_PORT", "443/evil", 1);
+    assert(tul_ise_query("deployment-nodes", NULL, NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "API_PORT") != NULL);
+    unsetenv("ISE_IP");
+    unsetenv("API_PORT");
+
+    /* 7. Regression: RESTCONF strict host/port validation */
+    setenv("TUL_CISCO_HOST", "http://127.0.0.1", 1);
+    setenv("TUL_CISCO_USER", "u", 1);
+    setenv("TUL_CISCO_PASS", "p", 1);
+    assert(tul_cisco_query("hostname", NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "TUL_CISCO_HOST") != NULL);
+    setenv("TUL_CISCO_HOST", "127.0.0.1", 1);
+    setenv("TUL_CISCO_PORT", "443/bad", 1);
+    assert(tul_cisco_query("hostname", NULL, out, sizeof(out), &code) != 0);
+    assert(strstr(out, "TUL_CISCO_PORT") != NULL);
+    unsetenv("TUL_CISCO_HOST");
+    unsetenv("TUL_CISCO_USER");
+    unsetenv("TUL_CISCO_PASS");
+    unsetenv("TUL_CISCO_PORT");
 
     printf("test_cisco_ise: OK\n");
     return 0;

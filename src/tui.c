@@ -107,9 +107,10 @@ int tul_exec_command(const char *cmd, char *out, size_t out_cap, int as_json)
 
 int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t out_cap, int as_json)
 {
-    if (!cmd || !out || out_cap == 0) {
+    if (!cmd || !out || out_cap == 0U) {
         return -1;
     }
+    out[0] = '\0';
     tul_view_t cur_view = view ? *view : TUL_VIEW_USER;
     if (tul_has_shell_metachar(cmd)) {
         snprintf(out, out_cap, "[BLOCKED] shell metacharacters are forbidden in read-only mode");
@@ -161,41 +162,48 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         tul_iface_t ifs[TUL_MAX_IFACES];
         int n = 0;
         if (tul_get_ifaces(ifs, TUL_MAX_IFACES, &n) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"failed to read interfaces\"}" : "Failed to read interfaces");
             return -1;
         }
-        size_t pos = 0;
+        size_t pos = 0U;
         if (as_json) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"interfaces\":[");
-            for (int i = 0; i < n && pos + 200U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%s{\"name\":\"%s\",\"ipv4\":\"%s\",\"up\":%s,"
-                                        "\"rx_bytes\":%llu,\"rx_packets\":%llu,"
-                                        "\"rx_errors\":%llu,\"rx_dropped\":%llu,"
-                                        "\"tx_bytes\":%llu,\"tx_packets\":%llu,"
-                                        "\"tx_errors\":%llu,\"tx_dropped\":%llu}",
-                                        i ? "," : "", ifs[i].name, ifs[i].ipv4,
-                                        ifs[i].up ? "true" : "false",
-                                        (unsigned long long)ifs[i].rx_bytes,
-                                        (unsigned long long)ifs[i].rx_packets,
-                                        (unsigned long long)ifs[i].rx_errors,
-                                        (unsigned long long)ifs[i].rx_dropped,
-                                        (unsigned long long)ifs[i].tx_bytes,
-                                        (unsigned long long)ifs[i].tx_packets,
-                                        (unsigned long long)ifs[i].tx_errors,
-                                        (unsigned long long)ifs[i].tx_dropped);
+            if (tul_append_fmt(out, out_cap, &pos, "{\"interfaces\":[") != 0) return -1;
+            for (int i = 0; i < n; ++i) {
+                char e_name[80];
+                tul_json_escape(ifs[i].name, e_name, sizeof(e_name));
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%s{\"name\":\"%s\",\"ipv4\":\"%s\",\"up\":%s,"
+                                   "\"rx_bytes\":%llu,\"rx_packets\":%llu,"
+                                   "\"rx_errors\":%llu,\"rx_dropped\":%llu,"
+                                   "\"tx_bytes\":%llu,\"tx_packets\":%llu,"
+                                   "\"tx_errors\":%llu,\"tx_dropped\":%llu}",
+                                   i ? "," : "", e_name, ifs[i].ipv4,
+                                   ifs[i].up ? "true" : "false",
+                                   (unsigned long long)ifs[i].rx_bytes,
+                                   (unsigned long long)ifs[i].rx_packets,
+                                   (unsigned long long)ifs[i].rx_errors,
+                                   (unsigned long long)ifs[i].rx_dropped,
+                                   (unsigned long long)ifs[i].tx_bytes,
+                                   (unsigned long long)ifs[i].tx_packets,
+                                   (unsigned long long)ifs[i].tx_errors,
+                                   (unsigned long long)ifs[i].tx_dropped) != 0) {
+                    return -1;
+                }
             }
-            snprintf(out + pos, out_cap - pos, "]}");
+            if (tul_append_fmt(out, out_cap, &pos, "]}") != 0) return -1;
         } else {
-            for (int i = 0; i < n && pos + 128U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%-14s %-15s %-4s rx=%llu(err=%llu drop=%llu) tx=%llu(err=%llu drop=%llu)\n",
-                                        ifs[i].name, ifs[i].ipv4, ifs[i].up ? "UP" : "DOWN",
-                                        (unsigned long long)ifs[i].rx_bytes,
-                                        (unsigned long long)ifs[i].rx_errors,
-                                        (unsigned long long)ifs[i].rx_dropped,
-                                        (unsigned long long)ifs[i].tx_bytes,
-                                        (unsigned long long)ifs[i].tx_errors,
-                                        (unsigned long long)ifs[i].tx_dropped);
+            for (int i = 0; i < n; ++i) {
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%-14s %-15s %-4s rx=%llu(err=%llu drop=%llu) tx=%llu(err=%llu drop=%llu)\n",
+                                   ifs[i].name, ifs[i].ipv4, ifs[i].up ? "UP" : "DOWN",
+                                   (unsigned long long)ifs[i].rx_bytes,
+                                   (unsigned long long)ifs[i].rx_errors,
+                                   (unsigned long long)ifs[i].rx_dropped,
+                                   (unsigned long long)ifs[i].tx_bytes,
+                                   (unsigned long long)ifs[i].tx_errors,
+                                   (unsigned long long)ifs[i].tx_dropped) != 0) {
+                    break;
+                }
             }
         }
         return 0;
@@ -204,24 +212,31 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         tul_route_t rt[TUL_MAX_ROUTES];
         int n = 0;
         if (tul_get_routes(rt, TUL_MAX_ROUTES, &n) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"failed to read routes\"}" : "Failed to read routes");
             return -1;
         }
-        size_t pos = 0;
+        size_t pos = 0U;
         if (as_json) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"routes\":[");
-            for (int i = 0; i < n && pos + 128U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%s{\"iface\":\"%s\",\"dest\":\"%s\","
-                                        "\"gateway\":\"%s\",\"mask\":\"%s\"}",
-                                        i ? "," : "", rt[i].iface, rt[i].dest,
-                                        rt[i].gateway, rt[i].mask);
+            if (tul_append_fmt(out, out_cap, &pos, "{\"routes\":[") != 0) return -1;
+            for (int i = 0; i < n; ++i) {
+                char e_if[80];
+                tul_json_escape(rt[i].iface, e_if, sizeof(e_if));
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%s{\"iface\":\"%s\",\"dest\":\"%s\","
+                                   "\"gateway\":\"%s\",\"mask\":\"%s\"}",
+                                   i ? "," : "", e_if, rt[i].dest,
+                                   rt[i].gateway, rt[i].mask) != 0) {
+                    return -1;
+                }
             }
-            snprintf(out + pos, out_cap - pos, "]}");
+            if (tul_append_fmt(out, out_cap, &pos, "]}") != 0) return -1;
         } else {
-            for (int i = 0; i < n && pos + 96U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%-10s dst=%-15s gw=%-15s mask=%s\n",
-                                        rt[i].iface, rt[i].dest, rt[i].gateway, rt[i].mask);
+            for (int i = 0; i < n; ++i) {
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%-10s dst=%-15s gw=%-15s mask=%s\n",
+                                   rt[i].iface, rt[i].dest, rt[i].gateway, rt[i].mask) != 0) {
+                    break;
+                }
             }
         }
         return 0;
@@ -230,24 +245,29 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         tul_socket_t sk[TUL_MAX_SOCKETS];
         int n = 0;
         if (tul_get_sockets(sk, TUL_MAX_SOCKETS, &n) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"failed to read sockets\"}" : "Failed to read sockets");
             return -1;
         }
-        size_t pos = 0;
+        size_t pos = 0U;
         if (as_json) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"sockets\":[");
-            for (int i = 0; i < n && pos + 128U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%s{\"proto\":\"%s\",\"local\":\"%s\","
-                                        "\"remote\":\"%s\",\"state\":\"%s\"}",
-                                        i ? "," : "", sk[i].proto, sk[i].local_addr,
-                                        sk[i].remote_addr, sk[i].state);
+            if (tul_append_fmt(out, out_cap, &pos, "{\"sockets\":[") != 0) return -1;
+            for (int i = 0; i < n; ++i) {
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%s{\"proto\":\"%s\",\"local\":\"%s\","
+                                   "\"remote\":\"%s\",\"state\":\"%s\"}",
+                                   i ? "," : "", sk[i].proto, sk[i].local_addr,
+                                   sk[i].remote_addr, sk[i].state) != 0) {
+                    return -1;
+                }
             }
-            snprintf(out + pos, out_cap - pos, "]}");
+            if (tul_append_fmt(out, out_cap, &pos, "]}") != 0) return -1;
         } else {
-            for (int i = 0; i < n && pos + 96U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%-4s %-22s -> %-22s %s\n",
-                                        sk[i].proto, sk[i].local_addr, sk[i].remote_addr, sk[i].state);
+            for (int i = 0; i < n; ++i) {
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%-4s %-22s -> %-22s %s\n",
+                                   sk[i].proto, sk[i].local_addr, sk[i].remote_addr, sk[i].state) != 0) {
+                    break;
+                }
             }
         }
         return 0;
@@ -256,21 +276,28 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         tul_arp_t arp[TUL_MAX_ARP];
         int n = 0;
         if (tul_get_arp(arp, TUL_MAX_ARP, &n) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"failed to read ARP table\"}" : "Failed to read ARP table");
             return -1;
         }
-        size_t pos = 0;
+        size_t pos = 0U;
         if (as_json) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"arp\":[");
-            for (int i = 0; i < n && pos + 128U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%s{\"ip\":\"%s\",\"mac\":\"%s\",\"iface\":\"%s\"}",
-                                        i ? "," : "", arp[i].ip, arp[i].mac, arp[i].iface);
+            if (tul_append_fmt(out, out_cap, &pos, "{\"arp\":[") != 0) return -1;
+            for (int i = 0; i < n; ++i) {
+                char e_if[80];
+                tul_json_escape(arp[i].iface, e_if, sizeof(e_if));
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%s{\"ip\":\"%s\",\"mac\":\"%s\",\"iface\":\"%s\"}",
+                                   i ? "," : "", arp[i].ip, arp[i].mac, e_if) != 0) {
+                    return -1;
+                }
             }
-            snprintf(out + pos, out_cap - pos, "]}");
+            if (tul_append_fmt(out, out_cap, &pos, "]}") != 0) return -1;
         } else {
-            for (int i = 0; i < n && pos + 96U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%-15s %-18s %s\n", arp[i].ip, arp[i].mac, arp[i].iface);
+            for (int i = 0; i < n; ++i) {
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%-15s %-18s %s\n", arp[i].ip, arp[i].mac, arp[i].iface) != 0) {
+                    break;
+                }
             }
         }
         return 0;
@@ -279,13 +306,17 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         uint16_t ports[TUL_MAX_SCAN_PORTS];
         int pcount = 0;
         if (tul_parse_port_list(argv[2], ports, TUL_MAX_SCAN_PORTS, &pcount) != 0) {
-            snprintf(out, out_cap, "Invalid port list");
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid port list\"}" : "Invalid port list");
             return -1;
         }
-        int tmo = (argc >= 4) ? (int)strtol(argv[3], NULL, 10) : 400;
+        long tmo_l = 400L;
+        if (argc >= 4 && tul_parse_int_strict(argv[3], 1L, 60000L, &tmo_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid scan timeout\"}" : "Invalid scan timeout");
+            return -1;
+        }
         tul_scan_report_t rep;
-        if (tul_tcp_scan(argv[1], ports, pcount, tmo, 16, &rep) != 0) {
-            snprintf(out, out_cap, "Scan failed (invalid IPv4 or socket error)");
+        if (tul_tcp_scan(argv[1], ports, pcount, (int)tmo_l, 16, &rep) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"scan failed\"}" : "Scan failed (invalid IPv4 or socket error)");
             return -1;
         }
         return tul_format_scan_report(&rep, out, out_cap, as_json);
@@ -297,10 +328,12 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
             return -1;
         }
         if (as_json) {
+            char e_oif[80];
+            tul_json_escape(hop.oif_name, e_oif, sizeof(e_oif));
             snprintf(out, out_cap,
                      "{\"dst_ip\":\"%s\",\"source\":\"%s\",\"oif\":\"%s\","
                      "\"gateway\":\"%s\",\"pref_src\":\"%s\",\"table\":%u,\"rpf_ok\":%s}",
-                     hop.dst_ip, hop.source, hop.oif_name, hop.gateway,
+                     hop.dst_ip, hop.source, e_oif, hop.gateway,
                      hop.pref_src, (unsigned)hop.table_id, hop.rpf_ok ? "true" : "false");
         } else {
             snprintf(out, out_cap,
@@ -407,18 +440,31 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
     if (strcmp(argv[0], "b64") == 0 && argc >= 2) {
         char b64[1024];
         if (tul_base64_encode((const uint8_t *)argv[1], strlen(argv[1]), b64, sizeof(b64)) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"base64 encoding failed\"}" : "Base64 encoding failed");
             return -1;
         }
         snprintf(out, out_cap, as_json ? "{\"base64\":\"%s\"}" : "%s", b64);
         return 0;
     }
     if (strcmp(argv[0], "rtbh") == 0 && argc >= 2) {
-        return tul_preview_rtbh(argv[1], (argc >= 3) ? argv[2] : NULL, out, out_cap);
+        if (tul_preview_rtbh(argv[1], (argc >= 3) ? argv[2] : NULL, out, out_cap) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid RTBH parameters\"}" : "Invalid RTBH parameters");
+            return -1;
+        }
+        return 0;
     }
     if (strcmp(argv[0], "flowspec") == 0 && argc >= 2) {
         const char *pr = (argc >= 3) ? argv[2] : "tcp";
-        int pt = (argc >= 4) ? (int)strtol(argv[3], NULL, 10) : 443;
-        return tul_preview_flowspec(argv[1], pr, pt, out, out_cap);
+        long pt_l = 443L;
+        if (argc >= 4 && tul_parse_int_strict(argv[3], 0L, 65535L, &pt_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid flowspec port\"}" : "Invalid flowspec port");
+            return -1;
+        }
+        if (tul_preview_flowspec(argv[1], pr, (int)pt_l, out, out_cap) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid flowspec parameters\"}" : "Invalid flowspec parameters");
+            return -1;
+        }
+        return 0;
     }
     if (strcmp(argv[0], "dns") == 0 && argc >= 2) {
         char ip[64];
@@ -427,22 +473,33 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
             snprintf(out, out_cap, "DNS lookup failed for %s", argv[1]);
             return -1;
         }
-        snprintf(out, out_cap,
-                 as_json ? "{\"host\":\"%s\",\"ip\":\"%s\",\"rtt_ms\":%.2f}"
-                         : "%s -> %s (%.2f ms)",
-                 argv[1], ip, rtt);
+        if (as_json) {
+            char e_h[320];
+            tul_json_escape(argv[1], e_h, sizeof(e_h));
+            snprintf(out, out_cap, "{\"host\":\"%s\",\"ip\":\"%s\",\"rtt_ms\":%.2f}", e_h, ip, rtt);
+        } else {
+            snprintf(out, out_cap, "%s -> %s (%.2f ms)", argv[1], ip, rtt);
+        }
         return 0;
     }
     if (strcmp(argv[0], "port") == 0 && argc >= 3) {
-        uint16_t p = (uint16_t)strtol(argv[2], NULL, 10);
+        long p_l = 0L;
+        if (tul_parse_int_strict(argv[2], 1L, 65535L, &p_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid port (must be 1..65535)\"}" : "Invalid port (must be 1..65535)");
+            return -1;
+        }
+        uint16_t p = (uint16_t)p_l;
         double rtt = 0.0;
         int ok = (tul_probe_port(argv[1], p, 1000, &rtt) == 0);
-        snprintf(out, out_cap,
-                 as_json ? "{\"host\":\"%s\",\"port\":%u,\"open\":%s,\"rtt_ms\":%.2f}"
-                         : "%s:%u %s (%.2f ms)",
-                 argv[1], (unsigned)p,
-                 as_json ? (ok ? "true" : "false") : (ok ? "OPEN" : "CLOSED/FILTERED"),
-                 rtt);
+        if (as_json) {
+            char e_h[320];
+            tul_json_escape(argv[1], e_h, sizeof(e_h));
+            snprintf(out, out_cap, "{\"host\":\"%s\",\"port\":%u,\"open\":%s,\"rtt_ms\":%.2f}",
+                     e_h, (unsigned)p, ok ? "true" : "false", rtt);
+        } else {
+            snprintf(out, out_cap, "%s:%u %s (%.2f ms)",
+                     argv[1], (unsigned)p, ok ? "OPEN" : "CLOSED/FILTERED", rtt);
+        }
         return ok ? 0 : -1;
     }
     if (strcmp(argv[0], "help") == 0 || strcmp(argv[0], "?") == 0) {
@@ -461,10 +518,20 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         return tul_probe_upnp_igd(host, ext, out, out_cap, as_json);
     }
     if ((strcmp(argv[0], "latency") == 0 || strcmp(argv[0], "tcping") == 0) && argc >= 2) {
-        uint16_t port = (argc >= 3) ? (uint16_t)strtol(argv[2], NULL, 10) : 443U;
-        int count = (argc >= 4) ? (int)strtol(argv[3], NULL, 10) : 5;
-        int tmo = (argc >= 5) ? (int)strtol(argv[4], NULL, 10) : 1000;
-        return tul_probe_latency(argv[1], port, count, tmo, out, out_cap, as_json);
+        long port_l = 443L, cnt_l = 5L, tmo_l = 1000L;
+        if (argc >= 3 && tul_parse_int_strict(argv[2], 1L, 65535L, &port_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid latency port\"}" : "Invalid latency port");
+            return -1;
+        }
+        if (argc >= 4 && tul_parse_int_strict(argv[3], 1L, 20L, &cnt_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid latency count (1..20)\"}" : "Invalid latency count (1..20)");
+            return -1;
+        }
+        if (argc >= 5 && tul_parse_int_strict(argv[4], 50L, 5000L, &tmo_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid latency timeout\"}" : "Invalid latency timeout");
+            return -1;
+        }
+        return tul_probe_latency(argv[1], (uint16_t)port_l, (int)cnt_l, (int)tmo_l, out, out_cap, as_json);
     }
     if (strcmp(argv[0], "nat") == 0) {
         const char *host = NULL;
@@ -491,10 +558,14 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
     }
     if (strcmp(argv[0], "cli-show") == 0 && argc >= 2) {
         char joined[128];
+        joined[0] = '\0';
         size_t pos = 0U;
-        for (int i = 1; i < argc && pos + 2U < sizeof(joined); ++i) {
-            pos += (size_t)snprintf(joined + pos, sizeof(joined) - pos,
-                                    "%s%s", (i > 1) ? " " : "", argv[i]);
+        for (int i = 1; i < argc; ++i) {
+            if (tul_append_fmt(joined, sizeof(joined), &pos,
+                               "%s%s", (i > 1) ? " " : "", argv[i]) != 0) {
+                snprintf(out, out_cap, "{\"error\":\"cli-show command too long\"}");
+                return -1;
+            }
         }
         return tul_cisco_cli_show(joined, out, out_cap);
     }
@@ -511,13 +582,21 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
         return tul_cloud_query(argv[1], (argc >= 3) ? argv[2] : NULL, NULL, NULL, out, out_cap, &code);
     }
     if (strcmp(argv[0], "tls") == 0 && argc >= 2) {
-        int port = (argc >= 3) ? (int)strtol(argv[2], NULL, 10) : 443;
-        return tul_probe_tls_cert(argv[1], port, 1, out, out_cap);
+        long port_l = 443L;
+        if (argc >= 3 && tul_parse_int_strict(argv[2], 1L, 65535L, &port_l) != 0) {
+            snprintf(out, out_cap, "{\"error\":\"invalid TLS port (must be 1..65535)\"}");
+            return -1;
+        }
+        return tul_probe_tls_cert(argv[1], (int)port_l, 1, out, out_cap);
     }
     if (strcmp(argv[0], "audit") == 0 && argc >= 2) {
         const char *ports = (argc >= 3) ? argv[2] : NULL;
-        int tmo = (argc >= 4) ? (int)strtol(argv[3], NULL, 10) : 350;
-        return tul_run_target_audit(argv[1], ports, tmo, out, out_cap, as_json);
+        long tmo_l = 350L;
+        if (argc >= 4 && tul_parse_int_strict(argv[3], 1L, 60000L, &tmo_l) != 0) {
+            snprintf(out, out_cap, as_json ? "{\"error\":\"invalid audit timeout\"}" : "Invalid audit timeout");
+            return -1;
+        }
+        return tul_run_target_audit(argv[1], ports, (int)tmo_l, out, out_cap, as_json);
     }
 
     if (strcmp(argv[0], "diag-snmp") == 0 || strcmp(argv[0], "diag-netstat") == 0 ||
@@ -621,33 +700,37 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
                 snprintf(out, out_cap, "Failed to read /proc/net/softnet_stat");
                 return -1;
             }
-            size_t pos = 0;
+            size_t pos = 0U;
             if (as_json) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"cpus\":[");
-                for (int i = 0; i < cnt && pos + 160U < out_cap; ++i) {
-                    pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                            "%s{\"cpu\":%d,\"processed\":%llu,\"dropped\":%llu,"
-                                            "\"time_squeeze\":%llu,\"cpu_collision\":%llu,\"received_rps\":%llu}",
-                                            i ? "," : "", cpus[i].cpu_id,
-                                            (unsigned long long)cpus[i].processed,
-                                            (unsigned long long)cpus[i].dropped,
-                                            (unsigned long long)cpus[i].time_squeeze,
-                                            (unsigned long long)cpus[i].cpu_collision,
-                                            (unsigned long long)cpus[i].received_rps);
+                if (tul_append_fmt(out, out_cap, &pos, "{\"cpus\":[") != 0) return -1;
+                for (int i = 0; i < cnt; ++i) {
+                    if (tul_append_fmt(out, out_cap, &pos,
+                                       "%s{\"cpu\":%d,\"processed\":%llu,\"dropped\":%llu,"
+                                       "\"time_squeeze\":%llu,\"cpu_collision\":%llu,\"received_rps\":%llu}",
+                                       i ? "," : "", cpus[i].cpu_id,
+                                       (unsigned long long)cpus[i].processed,
+                                       (unsigned long long)cpus[i].dropped,
+                                       (unsigned long long)cpus[i].time_squeeze,
+                                       (unsigned long long)cpus[i].cpu_collision,
+                                       (unsigned long long)cpus[i].received_rps) != 0) {
+                        return -1;
+                    }
                 }
-                snprintf(out + pos, out_cap - pos, "]}");
+                if (tul_append_fmt(out, out_cap, &pos, "]}") != 0) return -1;
             } else {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "CPU   PROCESSED    DROPPED  TIME_SQUEEZE  COLLISION  RPS\n");
-                for (int i = 0; i < cnt && pos + 96U < out_cap; ++i) {
-                    pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                            "%3d %11llu %10llu %13llu %10llu %6llu\n",
-                                            cpus[i].cpu_id,
-                                            (unsigned long long)cpus[i].processed,
-                                            (unsigned long long)cpus[i].dropped,
-                                            (unsigned long long)cpus[i].time_squeeze,
-                                            (unsigned long long)cpus[i].cpu_collision,
-                                            (unsigned long long)cpus[i].received_rps);
+                (void)tul_append_fmt(out, out_cap, &pos,
+                                     "CPU   PROCESSED    DROPPED  TIME_SQUEEZE  COLLISION  RPS\n");
+                for (int i = 0; i < cnt; ++i) {
+                    if (tul_append_fmt(out, out_cap, &pos,
+                                       "%3d %11llu %10llu %13llu %10llu %6llu\n",
+                                       cpus[i].cpu_id,
+                                       (unsigned long long)cpus[i].processed,
+                                       (unsigned long long)cpus[i].dropped,
+                                       (unsigned long long)cpus[i].time_squeeze,
+                                       (unsigned long long)cpus[i].cpu_collision,
+                                       (unsigned long long)cpus[i].received_rps) != 0) {
+                        break;
+                    }
                 }
             }
             return 0;
@@ -665,37 +748,44 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
             snprintf(out, out_cap, "Netlink RTM_GETLINK query failed");
             return -1;
         }
-        size_t pos = 0;
+        size_t pos = 0U;
         if (as_json) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "{\"xdp\":[");
-            for (int i = 0; i < cnt && pos + 256U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%s{\"iface\":\"%s\",\"ifindex\":%d,\"up\":%s,"
-                                        "\"xdp_mode\":\"%s\",\"prog_id\":%u,\"prog_name\":\"%s\","
-                                        "\"bpf_info_ok\":%s,\"bpf_run_cnt\":%llu,\"bpf_run_time_ns\":%llu,"
-                                        "\"rx_packets\":%llu,\"rx_errors\":%llu,\"rx_dropped\":%llu}",
-                                        i ? "," : "", list[i].ifname, list[i].ifindex,
-                                        list[i].up ? "true" : "false",
-                                        list[i].xdp_mode, (unsigned)list[i].prog_id,
-                                        list[i].prog_name, list[i].bpf_info_ok ? "true" : "false",
-                                        (unsigned long long)list[i].bpf_run_cnt,
-                                        (unsigned long long)list[i].bpf_run_time_ns,
-                                        (unsigned long long)list[i].rx_packets,
-                                        (unsigned long long)list[i].rx_errors,
-                                        (unsigned long long)list[i].rx_dropped);
+            if (tul_append_fmt(out, out_cap, &pos, "{\"xdp\":[") != 0) return -1;
+            for (int i = 0; i < cnt; ++i) {
+                char e_if[80], e_pn[80];
+                tul_json_escape(list[i].ifname, e_if, sizeof(e_if));
+                tul_json_escape(list[i].prog_name, e_pn, sizeof(e_pn));
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%s{\"iface\":\"%s\",\"ifindex\":%d,\"up\":%s,"
+                                   "\"xdp_mode\":\"%s\",\"prog_id\":%u,\"prog_name\":\"%s\","
+                                   "\"bpf_info_ok\":%s,\"bpf_run_cnt\":%llu,\"bpf_run_time_ns\":%llu,"
+                                   "\"rx_packets\":%llu,\"rx_errors\":%llu,\"rx_dropped\":%llu}",
+                                   i ? "," : "", e_if, list[i].ifindex,
+                                   list[i].up ? "true" : "false",
+                                   list[i].xdp_mode, (unsigned)list[i].prog_id,
+                                   e_pn, list[i].bpf_info_ok ? "true" : "false",
+                                   (unsigned long long)list[i].bpf_run_cnt,
+                                   (unsigned long long)list[i].bpf_run_time_ns,
+                                   (unsigned long long)list[i].rx_packets,
+                                   (unsigned long long)list[i].rx_errors,
+                                   (unsigned long long)list[i].rx_dropped) != 0) {
+                    return -1;
+                }
             }
-            snprintf(out + pos, out_cap - pos, "]}");
+            if (tul_append_fmt(out, out_cap, &pos, "]}") != 0) return -1;
         } else {
-            pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                    "IFACE           STATE  XDP_MODE     PROG_ID  RX_PKTS      RX_DROP    RX_ERR\n");
-            for (int i = 0; i < cnt && pos + 128U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                        "%-15s %-6s %-12s %-8u %-12llu %-10llu %llu\n",
-                                        list[i].ifname, list[i].up ? "UP" : "DOWN",
-                                        list[i].xdp_mode, (unsigned)list[i].prog_id,
-                                        (unsigned long long)list[i].rx_packets,
-                                        (unsigned long long)list[i].rx_dropped,
-                                        (unsigned long long)list[i].rx_errors);
+            (void)tul_append_fmt(out, out_cap, &pos,
+                                 "IFACE           STATE  XDP_MODE     PROG_ID  RX_PKTS      RX_DROP    RX_ERR\n");
+            for (int i = 0; i < cnt; ++i) {
+                if (tul_append_fmt(out, out_cap, &pos,
+                                   "%-15s %-6s %-12s %-8u %-12llu %-10llu %llu\n",
+                                   list[i].ifname, list[i].up ? "UP" : "DOWN",
+                                   list[i].xdp_mode, (unsigned)list[i].prog_id,
+                                   (unsigned long long)list[i].rx_packets,
+                                   (unsigned long long)list[i].rx_dropped,
+                                   (unsigned long long)list[i].rx_errors) != 0) {
+                    break;
+                }
             }
         }
         return 0;
@@ -716,26 +806,27 @@ int tul_format_watch_frame(const tul_iface_t *prev_if, int prev_n,
     if (!curr_if || curr_n < 0 || !out || out_cap < 256U) {
         return -1;
     }
+    out[0] = '\0';
     double dt = (elapsed_s > 0.05) ? elapsed_s : 1.0;
-    size_t pos = 0;
-    pos += (size_t)snprintf(out + pos, out_cap - pos,
-                            "SOCKETS: ESTAB=%d LISTEN=%d TIME_WAIT=%d CLOSE_WAIT=%d | "
-                            "dTCP_RETRANS=%llu dSOFTNET_DROP=%llu\n",
-                            sock_estab, sock_listen, sock_tw, sock_cw,
-                            (unsigned long long)retrans_delta,
-                            (unsigned long long)softnet_drop_delta);
+    size_t pos = 0U;
+    (void)tul_append_fmt(out, out_cap, &pos,
+                         "SOCKETS: ESTAB=%d LISTEN=%d TIME_WAIT=%d CLOSE_WAIT=%d | "
+                         "dTCP_RETRANS=%llu dSOFTNET_DROP=%llu\n",
+                         sock_estab, sock_listen, sock_tw, sock_cw,
+                         (unsigned long long)retrans_delta,
+                         (unsigned long long)softnet_drop_delta);
     if (rtt_target && rtt_target[0] != '\0') {
         if (rtt_ok) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                    "RTT(%s): %.2f ms\n", rtt_target, rtt_ms);
+            (void)tul_append_fmt(out, out_cap, &pos,
+                                 "RTT(%s): %.2f ms\n", rtt_target, rtt_ms);
         } else {
-            pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                    "RTT(%s): unreachable/timeout\n", rtt_target);
+            (void)tul_append_fmt(out, out_cap, &pos,
+                                 "RTT(%s): unreachable/timeout\n", rtt_target);
         }
     }
-    pos += (size_t)snprintf(out + pos, out_cap - pos,
-                            "\nIFACE           STATE   RX_PPS    TX_PPS     RX_KB/s    TX_KB/s  dRX_DROP  dRX_ERR\n");
-    for (int i = 0; i < curr_n && pos + 128U < out_cap; ++i) {
+    (void)tul_append_fmt(out, out_cap, &pos,
+                         "\nIFACE           STATE   RX_PPS    TX_PPS     RX_KB/s    TX_KB/s  dRX_DROP  dRX_ERR\n");
+    for (int i = 0; i < curr_n; ++i) {
         const tul_iface_t *p = NULL;
         for (int j = 0; prev_if && j < prev_n; ++j) {
             if (strcmp(prev_if[j].name, curr_if[i].name) == 0) {
@@ -750,12 +841,14 @@ int tul_format_watch_frame(const tul_iface_t *prev_if, int prev_n,
         uint64_t ddr = (p && curr_if[i].rx_dropped >= p->rx_dropped) ? (curr_if[i].rx_dropped - p->rx_dropped) : 0ULL;
         uint64_t der = (p && curr_if[i].rx_errors >= p->rx_errors) ? (curr_if[i].rx_errors - p->rx_errors) : 0ULL;
 
-        pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                "%-15s %-6s %7.1f   %7.1f   %8.2f   %8.2f  %8llu  %7llu\n",
-                                curr_if[i].name, curr_if[i].up ? "UP" : "DOWN",
-                                (double)drp / dt, (double)dtp / dt,
-                                ((double)drb / 1024.0) / dt, ((double)dtb / 1024.0) / dt,
-                                (unsigned long long)ddr, (unsigned long long)der);
+        if (tul_append_fmt(out, out_cap, &pos,
+                           "%-15s %-6s %7.1f   %7.1f   %8.2f   %8.2f  %8llu  %7llu\n",
+                           curr_if[i].name, curr_if[i].up ? "UP" : "DOWN",
+                           (double)drp / dt, (double)dtp / dt,
+                           ((double)drb / 1024.0) / dt, ((double)dtb / 1024.0) / dt,
+                           (unsigned long long)ddr, (unsigned long long)der) != 0) {
+            break;
+        }
     }
     return 0;
 }
@@ -952,10 +1045,13 @@ static void render_meter_bar(double kb_s, char *out, size_t cap)
     if (kb_s > 2000.0) filled = 6;
     if (kb_s > 10000.0) filled = 7;
     if (kb_s > 50000.0) filled = 8;
-    size_t pos = 0;
-    for (int i = 0; i < 8 && pos + 4U < cap; ++i) {
+    size_t pos = 0U;
+    out[0] = '\0';
+    for (int i = 0; i < 8; ++i) {
         const char *g = (i < filled) ? "█" : "░";
-        pos += (size_t)snprintf(out + pos, cap - pos, "%s", g);
+        if (tul_append_fmt(out, cap, &pos, "%s", g) != 0) {
+            break;
+        }
     }
 }
 

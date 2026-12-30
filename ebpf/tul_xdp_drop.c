@@ -84,11 +84,15 @@ int tul_xdp_prefix_filter(struct xdp_md *ctx)
     if ((void *)(ip + 1) > data_end) {
         return XDP_PASS;
     }
+    if (ip->version != 4 || ip->ihl < 5) {
+        if (st) st->passed++;
+        return XDP_PASS;
+    }
 
-    struct tul_lpm_v4_key key;
-    key.prefixlen = 32;
-
-    key.addr = ip->saddr;
+    struct tul_lpm_v4_key key = {
+        .prefixlen = 32,
+        .addr = ip->saddr,
+    };
     if (bpf_map_lookup_elem(&tul_drop_prefixes, &key) != (void *)0) {
         if (st) st->dropped++;
         return XDP_DROP;

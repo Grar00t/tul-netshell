@@ -73,6 +73,22 @@ int main(void)
     assert(strstr(out, "RTT(1.1.1.1): 14.50 ms") != NULL);
     assert(strstr(out, "eth0") != NULL);
 
+    /* Regression: structured ACL error from acl-check & strict port validation */
+    assert(tul_exec_command("acl-check 192.168.1.1 10.0.0.5 tcp 443 permit:tcp:0.0.0.0/0:10.0.0.0/8",
+                            out, sizeof(out), 1) != 0);
+    assert(strstr(out, "\"code\":\"bad_field_count\"") != NULL);
+    assert(tul_exec_command("acl-check 192.168.1.1 10.0.0.5 tcp 99999 permit:tcp:0.0.0.0/0:10.0.0.0/8:443",
+                            out, sizeof(out), 1) != 0);
+    assert(strstr(out, "\"code\":\"invalid_dst_port\"") != NULL);
+    assert(tul_exec_command("port 127.0.0.1 99999", out, sizeof(out), 1) != 0);
+    assert(strstr(out, "invalid port") != NULL);
+    assert(tul_exec_command("tls example.com 0", out, sizeof(out), 1) != 0);
+    assert(strstr(out, "invalid TLS port") != NULL);
+
+    /* Regression: tiny output buffer safety on JSON formatting (no snprintf underflow) */
+    char tiny_tui[16];
+    assert(tul_exec_command("ifaces", tiny_tui, sizeof(tiny_tui), 1) != 0);
+
     printf("test_tui: OK\n");
     return 0;
 }

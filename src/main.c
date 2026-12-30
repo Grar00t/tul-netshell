@@ -1,5 +1,6 @@
 #include "mcp_server.h"
 #include "tui.h"
+#include "tul_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +38,12 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--mcp-http") == 0) {
             mcp_http = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
-                http_port = atoi(argv[++i]);
+                long pv = 0L;
+                if (tul_parse_int_strict(argv[++i], 1L, 65535L, &pv) != 0) {
+                    fprintf(stderr, "tul-netshell: invalid --mcp-http port: %s\n", argv[i]);
+                    return 1;
+                }
+                http_port = (int)pv;
             }
         } else if (strcmp(argv[i], "--json") == 0) {
             as_json = 1;
@@ -90,6 +96,7 @@ int main(int argc, char **argv)
     }
     if (cmd) {
         char out[16384];
+        out[0] = '\0';
         tul_view_t view = diag_mode ? TUL_VIEW_DIAGNOSE : TUL_VIEW_USER;
         int rc = tul_exec_command_view(cmd, &view, out, sizeof(out), as_json);
         if (!as_json && use_color) {
