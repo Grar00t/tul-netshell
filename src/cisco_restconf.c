@@ -1,4 +1,5 @@
 #include "cisco_restconf.h"
+#include "cisco_cli_ssh.h"
 #include "tul_util.h"
 
 #include <curl/curl.h>
@@ -15,16 +16,39 @@ typedef struct {
 static size_t rc_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     rc_buf_t *m = (rc_buf_t *)userdata;
-    size_t bytes = size * nmemb;
-    if (m->len + bytes >= m->cap) {
-        bytes = (m->cap > m->len + 1U) ? (m->cap - m->len - 1U) : 0U;
+    if (!m || !m->buf || m->cap == 0U) {
+        return 0U;
+    }
+    if (size != 0U && nmemb > SIZE_MAX / size) {
+        return 0U;
+    }
+    size_t total = size * nmemb;
+    size_t bytes = total;
+    if (m->len >= m->cap - 1U) {
+        bytes = 0U;
+    } else if (bytes > m->cap - 1U - m->len) {
+        bytes = m->cap - 1U - m->len;
     }
     if (bytes > 0U) {
         memcpy(m->buf + m->len, ptr, bytes);
         m->len += bytes;
         m->buf[m->len] = '\0';
     }
-    return size * nmemb;
+    return total;
+}
+
+static int valid_restconf_host(const char *host)
+{
+    if (!host || host[0] == '\0' || strlen(host) > 128U) {
+        return 0;
+    }
+    if (tul_has_shell_metachar(host) || strstr(host, "://") != NULL ||
+        strchr(host, '/') != NULL || strchr(host, '@') != NULL ||
+        strchr(host, '?') != NULL || strchr(host, '#') != NULL ||
+        strchr(host, ' ') != NULL || strchr(host, '\t') != NULL) {
+        return 0;
+    }
+    return 1;
 }
 
 int tul_cisco_query(const char *resource, const char *arg,
@@ -49,8 +73,14 @@ int tul_cisco_query(const char *resource, const char *arg,
                  "{\"error\":\"TUL_CISCO_HOST, TUL_CISCO_USER, and TUL_CISCO_PASS must be set\"}");
         return -1;
     }
-    if (tul_has_shell_metachar(host)) {
-        snprintf(out, out_cap, "{\"error\":\"invalid TUL_CISCO_HOST\"}");
+    if (!valid_restconf_host(host)) {
+        snprintf(out, out_cap, "{\"error\":\"invalid TUL_CISCO_HOST (plain host/IP only; HTTPS enforced)\"}");
+        return -1;
+    }
+    const char *pstr = (port && port[0] != '\0') ? port : "443";
+    long port_val = 0L;
+    if (tul_parse_int_strict(pstr, 1L, 65535L, &port_val) != 0) {
+        snprintf(out, out_cap, "{\"error\":\"invalid TUL_CISCO_PORT\"}");
         return -1;
     }
 
@@ -84,11 +114,15 @@ int tul_cisco_query(const char *resource, const char *arg,
     }
 
     char url[512];
-    const char *pstr = (port && port[0] != '\0') ? port : "443";
-    snprintf(url, sizeof(url), "https://%s:%s%s", host, pstr, path);
+    int un = snprintf(url, sizeof(url), "https://%s:%ld%s", host, port_val, path);
+    if (un <= 0 || (size_t)un >= sizeof(url)) {
+        snprintf(out, out_cap, "{\"error\":\"RESTCONF URL exceeds buffer\"}");
+        return -1;
+    }
 
     CURL *curl = curl_easy_init();
     if (!curl) {
+        snprintf(out, out_cap, "{\"error\":\"libcurl init failed\"}");
         return -1;
     }
     rc_buf_t mem = { out, 0, out_cap };
@@ -99,6 +133,11 @@ int tul_cisco_query(const char *resource, const char *arg,
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+#ifdef CURLOPT_PROTOCOLS_STR
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#endif
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_USERNAME, user);
     curl_easy_setopt(curl, CURLOPT_PASSWORD, pass);
@@ -129,6 +168,7 @@ int tul_cisco_query(const char *resource, const char *arg,
                  curl_easy_strerror(res));
         return -1;
     }
+    tul_redact_secrets(out);
     return (code >= 200 && code < 300) ? 0 : -1;
 }
 

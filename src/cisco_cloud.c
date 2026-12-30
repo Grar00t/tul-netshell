@@ -9,11 +9,12 @@
 #include <string.h>
 #include <strings.h>
 
-static void wipe_mem(void *ptr, size_t len)
+static void cloud_wipe_slist(struct curl_slist *list)
 {
-    volatile unsigned char *p = (volatile unsigned char *)ptr;
-    while (len--) {
-        *p++ = 0U;
+    for (struct curl_slist *it = list; it != NULL; it = it->next) {
+        if (it->data) {
+            tul_secure_wipe(it->data, strlen(it->data));
+        }
     }
 }
 
@@ -87,7 +88,11 @@ int tul_dnac_extract_token(const char *json, char *tok_out, size_t tok_cap)
         tok_out[pos++] = *p++;
     }
     tok_out[pos] = '\0';
-    return (*p == '"' && pos > 0U) ? 0 : -1;
+    if (*p != '"' || pos == 0U) {
+        tul_secure_wipe(tok_out, tok_cap);
+        return -1;
+    }
+    return 0;
 }
 
 int tul_dnac_build_endpoint(const char *op, char *path_out, size_t path_cap)
@@ -173,16 +178,25 @@ typedef struct {
 static size_t cloud_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     cloud_buf_t *m = (cloud_buf_t *)userdata;
-    size_t bytes = size * nmemb;
-    if (m->len + bytes >= m->cap) {
-        bytes = (m->cap > m->len + 1U) ? (m->cap - m->len - 1U) : 0U;
+    if (!m || !m->buf || m->cap == 0U) {
+        return 0U;
+    }
+    if (size != 0U && nmemb > SIZE_MAX / size) {
+        return 0U;
+    }
+    size_t total = size * nmemb;
+    size_t bytes = total;
+    if (m->len >= m->cap - 1U) {
+        bytes = 0U;
+    } else if (bytes > m->cap - 1U - m->len) {
+        bytes = m->cap - 1U - m->len;
     }
     if (bytes > 0U) {
         memcpy(m->buf + m->len, ptr, bytes);
         m->len += bytes;
         m->buf[m->len] = '\0';
     }
-    return size * nmemb;
+    return total;
 }
 
 static int env_truthy(const char *name, int def_val)
@@ -233,7 +247,8 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
     }
     const char *port_s = getenv("DNAC_PORT");
     const char *pstr = (port_s && port_s[0] != '\0') ? port_s : "443";
-    if (tul_has_shell_metachar(pstr)) {
+    long port_val = 0L;
+    if (tul_parse_int_strict(pstr, 1L, 65535L, &port_val) != 0) {
         snprintf(out, out_cap, "{\"error\":\"invalid DNAC_PORT\"}");
         return -1;
     }
@@ -248,6 +263,10 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
     memset(token, 0, sizeof(token));
 
     if (env_tok && env_tok[0] != '\0') {
+        if (strlen(env_tok) >= sizeof(token)) {
+            snprintf(out, out_cap, "{\"error\":\"DNAC_TOKEN exceeds maximum length\"}");
+            return -1;
+        }
         snprintf(token, sizeof(token), "%s", env_tok);
     } else {
         int has_per_user = (per_user_auth && per_user_auth[0] != '\0' && !tul_has_shell_metachar(per_user_auth));
@@ -270,16 +289,24 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
         tresp[0] = '\0';
         cloud_buf_t tmem = { tresp, 0, 4096U };
         char turl[384];
-        snprintf(turl, sizeof(turl), "https://%s:%s/dna/system/api/v1/auth/token", host, pstr);
+        snprintf(turl, sizeof(turl), "https://%s:%ld/dna/system/api/v1/auth/token", host, port_val);
 
         struct curl_slist *thdrs = NULL;
         thdrs = curl_slist_append(thdrs, "Content-Type: application/json");
         thdrs = curl_slist_append(thdrs, "Accept: application/json");
         if (has_per_user) {
             char ahdr[384];
-            snprintf(ahdr, sizeof(ahdr), "Authorization: %s", per_user_auth);
+            int an = snprintf(ahdr, sizeof(ahdr), "Authorization: %s", per_user_auth);
+            if (an <= 0 || (size_t)an >= sizeof(ahdr)) {
+                tul_secure_wipe(ahdr, sizeof(ahdr));
+                free(tresp);
+                curl_slist_free_all(thdrs);
+                curl_easy_cleanup(tc);
+                snprintf(out, out_cap, "{\"error\":\"DNAC Authorization header too large\"}");
+                return -1;
+            }
             thdrs = curl_slist_append(thdrs, ahdr);
-            wipe_mem(ahdr, sizeof(ahdr));
+            tul_secure_wipe(ahdr, sizeof(ahdr));
         } else {
             curl_easy_setopt(tc, CURLOPT_USERNAME, user);
             curl_easy_setopt(tc, CURLOPT_PASSWORD, pass);
@@ -288,6 +315,7 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
         curl_easy_setopt(tc, CURLOPT_URL, turl);
         curl_easy_setopt(tc, CURLOPT_POST, 1L);
         curl_easy_setopt(tc, CURLOPT_POSTFIELDSIZE, 0L);
+        curl_easy_setopt(tc, CURLOPT_FOLLOWLOCATION, 0L);
         curl_easy_setopt(tc, CURLOPT_HTTPHEADER, thdrs);
         curl_easy_setopt(tc, CURLOPT_WRITEFUNCTION, cloud_write_cb);
         curl_easy_setopt(tc, CURLOPT_WRITEDATA, &tmem);
@@ -297,15 +325,16 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
         CURLcode tres = curl_easy_perform(tc);
         long tcode = 0;
         curl_easy_getinfo(tc, CURLINFO_RESPONSE_CODE, &tcode);
+        cloud_wipe_slist(thdrs);
         curl_slist_free_all(thdrs);
         curl_easy_cleanup(tc);
 
         int tok_ok = (tres == CURLE_OK && tcode >= 200L && tcode < 300L &&
                       tul_dnac_extract_token(tresp, token, sizeof(token)) == 0);
-        wipe_mem(tresp, 4096U);
+        tul_secure_wipe(tresp, 4096U);
         free(tresp);
         if (!tok_ok) {
-            wipe_mem(token, sizeof(token));
+            tul_secure_wipe(token, sizeof(token));
             if (tres != CURLE_OK) {
                 snprintf(out, out_cap, "{\"error\":\"DNAC token auth failed: %s\"}",
                          curl_easy_strerror(tres));
@@ -317,10 +346,15 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
     }
 
     char url[512];
-    snprintf(url, sizeof(url), "https://%s:%s%s", host, pstr, path);
+    int un = snprintf(url, sizeof(url), "https://%s:%ld%s", host, port_val, path);
+    if (un <= 0 || (size_t)un >= sizeof(url)) {
+        tul_secure_wipe(token, sizeof(token));
+        snprintf(out, out_cap, "{\"error\":\"DNAC URL exceeds buffer\"}");
+        return -1;
+    }
     CURL *curl = curl_easy_init();
     if (!curl) {
-        wipe_mem(token, sizeof(token));
+        tul_secure_wipe(token, sizeof(token));
         snprintf(out, out_cap, "{\"error\":\"libcurl init failed\"}");
         return -1;
     }
@@ -333,13 +367,12 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
     char tok_hdr[2200];
     snprintf(tok_hdr, sizeof(tok_hdr), "X-Auth-Token: %s", token);
     hdrs = curl_slist_append(hdrs, tok_hdr);
-    wipe_mem(tok_hdr, sizeof(tok_hdr));
-    wipe_mem(token, sizeof(token));
+    tul_secure_wipe(tok_hdr, sizeof(tok_hdr));
+    tul_secure_wipe(token, sizeof(token));
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cloud_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
@@ -350,6 +383,7 @@ static int run_dnac_query(const char *op, const char *per_user_auth,
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     if (http_code) *http_code = code;
+    cloud_wipe_slist(hdrs);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
 
@@ -396,14 +430,20 @@ static int run_meraki_query(const char *op, const char *arg, const char *per_use
     struct curl_slist *hdrs = NULL;
     hdrs = curl_slist_append(hdrs, "Accept: application/json");
     char key_hdr[320];
-    snprintf(key_hdr, sizeof(key_hdr), "X-Cisco-Meraki-API-Key: %s", api_key);
+    int kn = snprintf(key_hdr, sizeof(key_hdr), "X-Cisco-Meraki-API-Key: %s", api_key);
+    if (kn <= 0 || (size_t)kn >= sizeof(key_hdr)) {
+        tul_secure_wipe(key_hdr, sizeof(key_hdr));
+        curl_slist_free_all(hdrs);
+        curl_easy_cleanup(curl);
+        snprintf(out, out_cap, "{\"error\":\"MERAKI_API_KEY exceeds maximum length\"}");
+        return -1;
+    }
     hdrs = curl_slist_append(hdrs, key_hdr);
-    wipe_mem(key_hdr, sizeof(key_hdr));
+    tul_secure_wipe(key_hdr, sizeof(key_hdr));
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cloud_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
@@ -414,6 +454,7 @@ static int run_meraki_query(const char *op, const char *arg, const char *per_use
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     if (http_code) *http_code = code;
+    cloud_wipe_slist(hdrs);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
 

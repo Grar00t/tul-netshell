@@ -9,11 +9,12 @@
 #include <string.h>
 #include <strings.h>
 
-static void secure_wipe(void *ptr, size_t len)
+static void fmc_wipe_slist(struct curl_slist *list)
 {
-    volatile unsigned char *p = (volatile unsigned char *)ptr;
-    while (len--) {
-        *p++ = 0U;
+    for (struct curl_slist *it = list; it != NULL; it = it->next) {
+        if (it->data) {
+            tul_secure_wipe(it->data, strlen(it->data));
+        }
     }
 }
 
@@ -122,16 +123,25 @@ typedef struct {
 static size_t fmc_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     fmc_buf_t *m = (fmc_buf_t *)userdata;
-    size_t bytes = size * nmemb;
-    if (m->len + bytes >= m->cap) {
-        bytes = (m->cap > m->len + 1U) ? (m->cap - m->len - 1U) : 0U;
+    if (!m || !m->buf || m->cap == 0U) {
+        return 0U;
+    }
+    if (size != 0U && nmemb > SIZE_MAX / size) {
+        return 0U;
+    }
+    size_t total = size * nmemb;
+    size_t bytes = total;
+    if (m->len >= m->cap - 1U) {
+        bytes = 0U;
+    } else if (bytes > m->cap - 1U - m->len) {
+        bytes = m->cap - 1U - m->len;
     }
     if (bytes > 0U) {
         memcpy(m->buf + m->len, ptr, bytes);
         m->len += bytes;
         m->buf[m->len] = '\0';
     }
-    return size * nmemb;
+    return total;
 }
 
 static size_t fmc_hdr_cb(char *buffer, size_t size, size_t nitems, void *userdata)
@@ -221,7 +231,8 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
     }
     const char *port_s = getenv("FMC_PORT");
     const char *pstr = (port_s && port_s[0] != '\0') ? port_s : "443";
-    if (tul_has_shell_metachar(pstr)) {
+    long port_val = 0L;
+    if (tul_parse_int_strict(pstr, 1L, 65535L, &port_val) != 0) {
         snprintf(out, out_cap, "{\"error\":\"invalid FMC_PORT\"}");
         return -1;
     }
@@ -237,6 +248,10 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
     memset(&ah, 0, sizeof(ah));
 
     if (env_tok && env_tok[0] != '\0') {
+        if (strlen(env_tok) >= sizeof(ah.token)) {
+            snprintf(out, out_cap, "{\"error\":\"FMC_ACCESS_TOKEN exceeds maximum length\"}");
+            return -1;
+        }
         snprintf(ah.token, sizeof(ah.token), "%s", env_tok);
         if (env_dom && env_dom[0] != '\0') {
             snprintf(ah.domain_uuid, sizeof(ah.domain_uuid), "%s", env_dom);
@@ -256,15 +271,21 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
             return -1;
         }
         char turl[512];
-        snprintf(turl, sizeof(turl), "https://%s:%s/api/fmc_platform/v1/auth/generatetoken", host, pstr);
+        snprintf(turl, sizeof(turl), "https://%s:%ld/api/fmc_platform/v1/auth/generatetoken", host, port_val);
         char discard[64] = {0};
         fmc_buf_t dm = { discard, 0, sizeof(discard) };
         struct curl_slist *thdrs = NULL;
         if (has_per_user) {
             char ahdr[384];
-            snprintf(ahdr, sizeof(ahdr), "Authorization: %s", per_user_auth);
+            int an = snprintf(ahdr, sizeof(ahdr), "Authorization: %s", per_user_auth);
+            if (an <= 0 || (size_t)an >= sizeof(ahdr)) {
+                tul_secure_wipe(ahdr, sizeof(ahdr));
+                curl_easy_cleanup(tc);
+                snprintf(out, out_cap, "{\"error\":\"FMC Authorization header too large\"}");
+                return -1;
+            }
             thdrs = curl_slist_append(thdrs, ahdr);
-            secure_wipe(ahdr, sizeof(ahdr));
+            tul_secure_wipe(ahdr, sizeof(ahdr));
         } else {
             curl_easy_setopt(tc, CURLOPT_USERNAME, user);
             curl_easy_setopt(tc, CURLOPT_PASSWORD, pass);
@@ -272,6 +293,7 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
         curl_easy_setopt(tc, CURLOPT_URL, turl);
         curl_easy_setopt(tc, CURLOPT_POST, 1L);
         curl_easy_setopt(tc, CURLOPT_POSTFIELDSIZE, 0L);
+        curl_easy_setopt(tc, CURLOPT_FOLLOWLOCATION, 0L);
         curl_easy_setopt(tc, CURLOPT_HTTPHEADER, thdrs);
         curl_easy_setopt(tc, CURLOPT_HEADERFUNCTION, fmc_hdr_cb);
         curl_easy_setopt(tc, CURLOPT_HEADERDATA, &ah);
@@ -283,11 +305,12 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
         CURLcode tres = curl_easy_perform(tc);
         long tcode = 0;
         curl_easy_getinfo(tc, CURLINFO_RESPONSE_CODE, &tcode);
+        fmc_wipe_slist(thdrs);
         curl_slist_free_all(thdrs);
         curl_easy_cleanup(tc);
 
         if (tres != CURLE_OK || tcode < 200L || tcode >= 300L || ah.token[0] == '\0') {
-            secure_wipe(&ah, sizeof(ah));
+            tul_secure_wipe(&ah, sizeof(ah));
             snprintf(out, out_cap, "{\"error\":\"FMC token auth failed (http=%ld)\"}", tcode);
             return -1;
         }
@@ -295,24 +318,29 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
 
     const char *dom = (env_dom && env_dom[0] != '\0') ? env_dom : ah.domain_uuid;
     if (needs_domain && !tul_fmc_valid_uuid(dom)) {
-        secure_wipe(&ah, sizeof(ah));
+        tul_secure_wipe(&ah, sizeof(ah));
         snprintf(out, out_cap, "{\"error\":\"valid FMC DOMAIN_UUID required for this endpoint\"}");
         return -1;
     }
 
     char path[320];
     if (tul_fmc_build_endpoint(op, needs_domain ? dom : NULL, arg, NULL, path, sizeof(path)) != 0) {
-        secure_wipe(&ah, sizeof(ah));
+        tul_secure_wipe(&ah, sizeof(ah));
         snprintf(out, out_cap, "{\"error\":\"failed to build FMC endpoint\"}");
         return -1;
     }
 
     char url[640];
-    snprintf(url, sizeof(url), "https://%s:%s%s", host, pstr, path);
+    int un = snprintf(url, sizeof(url), "https://%s:%ld%s", host, port_val, path);
+    if (un <= 0 || (size_t)un >= sizeof(url)) {
+        tul_secure_wipe(&ah, sizeof(ah));
+        snprintf(out, out_cap, "{\"error\":\"FMC URL exceeds buffer\"}");
+        return -1;
+    }
 
     CURL *curl = curl_easy_init();
     if (!curl) {
-        secure_wipe(&ah, sizeof(ah));
+        tul_secure_wipe(&ah, sizeof(ah));
         snprintf(out, out_cap, "{\"error\":\"libcurl init failed\"}");
         return -1;
     }
@@ -325,11 +353,12 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
     char tok_hdr[320];
     snprintf(tok_hdr, sizeof(tok_hdr), "X-auth-access-token: %s", ah.token);
     hdrs = curl_slist_append(hdrs, tok_hdr);
-    secure_wipe(tok_hdr, sizeof(tok_hdr));
-    secure_wipe(&ah, sizeof(ah));
+    tul_secure_wipe(tok_hdr, sizeof(tok_hdr));
+    tul_secure_wipe(&ah, sizeof(ah));
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 8000L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fmc_write_cb);
@@ -343,6 +372,7 @@ int tul_fmc_query(const char *op, const char *arg, const char *per_user_auth,
         *http_code = code;
     }
 
+    fmc_wipe_slist(hdrs);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
 

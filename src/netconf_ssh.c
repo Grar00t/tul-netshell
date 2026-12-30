@@ -1,4 +1,5 @@
 #include "netconf_ssh.h"
+#include "cisco_cli_ssh.h"
 #include "tul_util.h"
 
 #include <arpa/inet.h>
@@ -99,6 +100,7 @@ int tul_netconf_unframe_11(const char *raw, size_t raw_len, char *out, size_t ca
             if (pos >= raw_len || raw[pos] != '\n') {
                 return -1;
             }
+            pos++; /* consume trailing LF of "\n##\n" */
             saw_end = 1;
             break;
         }
@@ -131,7 +133,7 @@ int tul_netconf_unframe_11(const char *raw, size_t raw_len, char *out, size_t ca
         out_len += (size_t)chunk_len;
         pos += (size_t)chunk_len;
     }
-    if (!saw_end || out_len == 0U) {
+    if (!saw_end || out_len == 0U || pos != raw_len) {
         return -1;
     }
     out[out_len] = '\0';
@@ -261,7 +263,11 @@ static int tcp_connect_timeout(const char *host, const char *port, int timeout_m
             pfd.fd = s;
             pfd.events = POLLOUT;
             pfd.revents = 0;
-            if (poll(&pfd, 1, timeout_ms) > 0) {
+            int pr;
+            do {
+                pr = poll(&pfd, 1, timeout_ms);
+            } while (pr < 0 && errno == EINTR);
+            if (pr > 0) {
                 int soerr = 0;
                 socklen_t slen = sizeof(soerr);
                 if (getsockopt(s, SOL_SOCKET, SO_ERROR, &soerr, &slen) == 0 && soerr == 0) {
@@ -350,12 +356,15 @@ static ssize_t read_until_frame(LIBSSH2_CHANNEL *ch, int use_11, char *buf, size
     while (total + 1U < cap) {
         ssize_t n = libssh2_channel_read(ch, buf + total, cap - 1U - total);
         if (n > 0) {
+            if (memchr(buf + total, '\0', (size_t)n) != NULL) {
+                return -1; /* reject embedded NUL bytes in NETCONF frame */
+            }
             total += (size_t)n;
             buf[total] = '\0';
             if (!use_11 && strstr(buf, NETCONF_EOM) != NULL) {
                 return (ssize_t)total;
             }
-            if (use_11 && strstr(buf, "\n##\n") != NULL) {
+            if (use_11 && total >= 4U && memcmp(buf + total - 4U, "\n##\n", 4U) == 0) {
                 return (ssize_t)total;
             }
         } else if (n == 0) {
@@ -365,6 +374,23 @@ static ssize_t read_until_frame(LIBSSH2_CHANNEL *ch, int use_11, char *buf, size
         }
     }
     return (ssize_t)total;
+}
+
+static int valid_netconf_host(const char *host)
+{
+    if (!host || host[0] == '\0' || strlen(host) > 253U) {
+        return 0;
+    }
+    if (tul_has_shell_metachar(host) || strstr(host, "://") != NULL) {
+        return 0;
+    }
+    for (const char *p = host; *p != '\0'; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '.' || c == '-' || c == ':')) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 typedef struct {
@@ -425,8 +451,8 @@ int tul_netconf_query(const char *op, const char *filter_preset, char *out, size
     const char *pubkey = getenv("TUL_NETCONF_PUBKEY");
 
     if (!host || host[0] == '\0' || !user || user[0] == '\0' ||
-        tul_has_shell_metachar(host) || tul_has_shell_metachar(user)) {
-        snprintf(out, out_cap, "{\"error\":\"TUL_NETCONF_HOST and TUL_NETCONF_USER must be set\"}");
+        !valid_netconf_host(host) || tul_has_shell_metachar(user)) {
+        snprintf(out, out_cap, "{\"error\":\"TUL_NETCONF_HOST and TUL_NETCONF_USER must be set and valid\"}");
         return -1;
     }
     if ((!pass || pass[0] == '\0') && (!privkey || privkey[0] == '\0')) {
@@ -434,11 +460,12 @@ int tul_netconf_query(const char *op, const char *filter_preset, char *out, size
         return -1;
     }
     const char *pstr = (port_s && port_s[0] != '\0') ? port_s : "830";
-    int port_num = atoi(pstr);
-    if (port_num < 1 || port_num > 65535) {
+    long port_val = 0L;
+    if (tul_parse_int_strict(pstr, 1L, 65535L, &port_val) != 0) {
         snprintf(out, out_cap, "{\"error\":\"invalid TUL_NETCONF_PORT\"}");
         return -1;
     }
+    int port_num = (int)port_val;
 
     if (libssh2_init(0) != 0) {
         snprintf(out, out_cap, "{\"error\":\"libssh2_init failed\"}");
@@ -533,16 +560,20 @@ int tul_netconf_query(const char *op, const char *filter_preset, char *out, size
     int hlen = tul_netconf_unframe_10(raw, (size_t)hbytes, hello_xml, 32768U);
     int use_11 = 0, caps = 0;
     if (hlen <= 0 || tul_netconf_parse_hello(hello_xml, &use_11, &caps) != 0) {
+        tul_secure_wipe(hello_xml, 32768U);
         free(hello_xml);
         snprintf(out, out_cap, "{\"error\":\"invalid peer NETCONF hello\"}");
         goto cleanup;
     }
+    tul_secure_wipe(hello_xml, 32768U);
     free(hello_xml);
 
     if (strcmp(op, "capabilities") == 0) {
+        char e_host[300];
+        tul_json_escape(host, e_host, sizeof(e_host));
         snprintf(out, out_cap,
                  "{\"host\":\"%s\",\"port\":%d,\"framing\":\"%s\",\"capabilities_count\":%d}",
-                 host, port_num, use_11 ? "rfc6242-1.1-chunked" : "rfc6242-1.0-eom", caps);
+                 e_host, port_num, use_11 ? "rfc6242-1.1-chunked" : "rfc6242-1.0-eom", caps);
         rc = 0;
     } else {
         flen = use_11 ? tul_netconf_frame_11(rpc_xml, framed, sizeof(framed))
@@ -562,6 +593,7 @@ int tul_netconf_query(const char *op, const char *filter_preset, char *out, size
             snprintf(out, out_cap, "{\"error\":\"failed to unframe NETCONF rpc-reply\"}");
             goto cleanup;
         }
+        tul_redact_secrets(out);
         rc = 0;
     }
 
@@ -576,7 +608,11 @@ int tul_netconf_query(const char *op, const char *filter_preset, char *out, size
     }
 
 cleanup:
-    free(raw);
+    if (raw) {
+        tul_secure_wipe(raw, 32768U);
+        free(raw);
+    }
+    tul_secure_wipe(&kbd_ctx, sizeof(kbd_ctx));
     if (ch) {
         libssh2_channel_send_eof(ch);
         libssh2_channel_close(ch);

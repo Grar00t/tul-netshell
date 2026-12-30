@@ -19,16 +19,34 @@ typedef struct {
 static size_t ise_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     ise_buf_t *m = (ise_buf_t *)userdata;
-    size_t bytes = size * nmemb;
-    if (m->len + bytes >= m->cap) {
-        bytes = (m->cap > m->len + 1U) ? (m->cap - m->len - 1U) : 0U;
+    if (!m || !m->buf || m->cap == 0U) {
+        return 0U;
+    }
+    if (size != 0U && nmemb > SIZE_MAX / size) {
+        return 0U;
+    }
+    size_t total = size * nmemb;
+    size_t bytes = total;
+    if (m->len >= m->cap - 1U) {
+        bytes = 0U;
+    } else if (bytes > m->cap - 1U - m->len) {
+        bytes = m->cap - 1U - m->len;
     }
     if (bytes > 0U) {
         memcpy(m->buf + m->len, ptr, bytes);
         m->len += bytes;
         m->buf[m->len] = '\0';
     }
-    return size * nmemb;
+    return total;
+}
+
+static void ise_wipe_slist(struct curl_slist *list)
+{
+    for (struct curl_slist *it = list; it != NULL; it = it->next) {
+        if (it->data) {
+            tul_secure_wipe(it->data, strlen(it->data));
+        }
+    }
 }
 
 static int valid_ise_username(const char *s)
@@ -283,15 +301,19 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
     }
 
     const char *ise_ip = getenv("ISE_IP");
-    if (!ise_ip || ise_ip[0] == '\0' || tul_has_shell_metachar(ise_ip) ||
-        strstr(ise_ip, "://") != NULL || strchr(ise_ip, '/') != NULL) {
+    if (!ise_ip || ise_ip[0] == '\0' || strlen(ise_ip) > 128U ||
+        tul_has_shell_metachar(ise_ip) ||
+        strstr(ise_ip, "://") != NULL || strchr(ise_ip, '/') != NULL ||
+        strchr(ise_ip, '@') != NULL || strchr(ise_ip, '?') != NULL ||
+        strchr(ise_ip, '#') != NULL || strchr(ise_ip, ' ') != NULL) {
         snprintf(out, out_cap, "{\"error\":\"ISE_IP is not configured or invalid (plain host/IP only; HTTPS enforced)\"}");
         return -1;
     }
 
     const char *api_port = getenv("API_PORT");
     const char *port_str = (api_port && api_port[0] != '\0') ? api_port : "443";
-    if (tul_has_shell_metachar(port_str)) {
+    long port_val = 0L;
+    if (tul_parse_int_strict(port_str, 1L, 65535L, &port_val) != 0) {
         snprintf(out, out_cap, "{\"error\":\"invalid API_PORT\"}");
         return -1;
     }
@@ -343,7 +365,11 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
     }
 
     char url[512];
-    snprintf(url, sizeof(url), "https://%s:%s%s", ise_ip, port_str, ep.path);
+    int un = snprintf(url, sizeof(url), "https://%s:%ld%s", ise_ip, port_val, ep.path);
+    if (un <= 0 || (size_t)un >= sizeof(url)) {
+        snprintf(out, out_cap, "{\"error\":\"ISE URL exceeds buffer\"}");
+        return -1;
+    }
 
     CURL *curl = curl_easy_init();
     if (!curl) {
@@ -361,8 +387,16 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
 
     if (use_per_user) {
         char auth_hdr[384];
-        snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: %s", per_user_auth);
+        int an = snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: %s", per_user_auth);
+        if (an <= 0 || (size_t)an >= sizeof(auth_hdr)) {
+            tul_secure_wipe(auth_hdr, sizeof(auth_hdr));
+            curl_slist_free_all(hdrs);
+            curl_easy_cleanup(curl);
+            snprintf(out, out_cap, "{\"error\":\"ISE Authorization header too large\"}");
+            return -1;
+        }
         hdrs = curl_slist_append(hdrs, auth_hdr);
+        tul_secure_wipe(auth_hdr, sizeof(auth_hdr));
     } else if (use_mtls) {
         curl_easy_setopt(curl, CURLOPT_SSLCERT, cert);
         curl_easy_setopt(curl, CURLOPT_SSLKEY, key);
@@ -376,6 +410,7 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L); /* strictly read-only GET */
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 #ifdef CURLOPT_PROTOCOLS_STR
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
@@ -403,6 +438,7 @@ int tul_ise_query(const char *op, const char *arg, const char *per_user_auth,
         *http_code = code;
     }
 
+    ise_wipe_slist(hdrs);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
 

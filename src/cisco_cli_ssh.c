@@ -76,15 +76,103 @@ int tul_cisco_cli_validate_cmd(const char *cmd, char *norm_out, size_t norm_cap)
     return -1;
 }
 
+static int valid_ssh_host(const char *host)
+{
+    if (!host || host[0] == '\0' || strlen(host) > 253U) {
+        return 0;
+    }
+    if (tul_has_shell_metachar(host) || strstr(host, "://") != NULL) {
+        return 0;
+    }
+    for (const char *p = host; *p != '\0'; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '.' || c == '-' || c == ':')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 void tul_redact_secrets(char *text)
 {
     if (!text) {
         return;
     }
-    static const char *const k_markers[] = {
-        "password ", "secret ", "api_key=", "apikey=", "authorization:",
-        "x-auth-access-token:", "token=", NULL
+    static const char *const k_json_keys[] = {
+        "password", "secret", "access_token", "refresh_token", "token",
+        "api_key", "apikey", "client_secret", "private_key", "passphrase",
+        "authorization", "x-auth-access-token", "x-auth-token",
+        "x-cisco-meraki-api-key", NULL
     };
+    static const char *const k_markers[] = {
+        "password ", "password:", "password=",
+        "secret ", "secret:", "secret=",
+        "api_key=", "apikey=", "api_key:", "apikey:",
+        "authorization:", "x-auth-access-token:", "x-auth-token:",
+        "x-cisco-meraki-api-key:", "x-ise-authorization:",
+        "x-fmc-authorization:", "x-dnac-authorization:",
+        "token=", "bearer ", "snmp-server community ",
+        "pre-shared-key ", "shared-secret ", NULL
+    };
+
+    /* Pass 1: Redact JSON "key":"value" secret fields without corrupting sibling JSON fields */
+    for (char *q = text; *q != '\0'; ++q) {
+        if (*q != '"') {
+            continue;
+        }
+        char *kstart = q + 1;
+        char *kend = kstart;
+        while (*kend != '\0' && *kend != '"' && *kend != '\n' && *kend != '\r') {
+            if (*kend == '\\' && kend[1] != '\0') {
+                kend += 2;
+            } else {
+                kend++;
+            }
+        }
+        if (*kend != '"') {
+            continue;
+        }
+        size_t klen = (size_t)(kend - kstart);
+        int is_secret_key = 0;
+        for (int k = 0; k_json_keys[k] != NULL; ++k) {
+            if (strlen(k_json_keys[k]) == klen && strncasecmp(kstart, k_json_keys[k], klen) == 0) {
+                is_secret_key = 1;
+                break;
+            }
+        }
+        if (!is_secret_key) {
+            q = kend;
+            continue;
+        }
+        char *v = kend + 1;
+        while (*v == ' ' || *v == '\t') {
+            v++;
+        }
+        if (*v != ':') {
+            q = kend;
+            continue;
+        }
+        v++;
+        while (*v == ' ' || *v == '\t') {
+            v++;
+        }
+        if (*v != '"') {
+            q = kend;
+            continue;
+        }
+        v++;
+        while (*v != '\0' && *v != '"' && *v != '\n' && *v != '\r') {
+            if (*v == '\\' && v[1] != '\0' && v[1] != '\n' && v[1] != '\r') {
+                *v++ = '*';
+                *v++ = '*';
+            } else {
+                *v++ = '*';
+            }
+        }
+        q = (*v == '"') ? v : (v - 1);
+    }
+
+    /* Pass 2: Redact line-oriented CLI / header / query secrets */
     char *p = text;
     while (*p != '\0') {
         char *eol = strchr(p, '\n');
@@ -141,7 +229,11 @@ static int cli_tcp_connect(const char *host, const char *port, int timeout_ms)
             pfd.fd = s;
             pfd.events = POLLOUT;
             pfd.revents = 0;
-            if (poll(&pfd, 1, timeout_ms) > 0) {
+            int pr;
+            do {
+                pr = poll(&pfd, 1, timeout_ms);
+            } while (pr < 0 && errno == EINTR);
+            if (pr > 0) {
                 int soerr = 0;
                 socklen_t slen = sizeof(soerr);
                 if (getsockopt(s, SOL_SOCKET, SO_ERROR, &soerr, &slen) == 0 && soerr == 0) {
@@ -277,8 +369,8 @@ int tul_cisco_cli_show(const char *cmd, char *out, size_t out_cap)
     const char *pubkey = getenv("TUL_CLI_PUBKEY");
 
     if (!host || host[0] == '\0' || !user || user[0] == '\0' ||
-        tul_has_shell_metachar(host) || tul_has_shell_metachar(user)) {
-        snprintf(out, out_cap, "{\"error\":\"TUL_CLI_HOST and TUL_CLI_USER must be set\"}");
+        !valid_ssh_host(host) || tul_has_shell_metachar(user)) {
+        snprintf(out, out_cap, "{\"error\":\"TUL_CLI_HOST and TUL_CLI_USER must be set and valid\"}");
         return -1;
     }
     if ((!pass || pass[0] == '\0') && (!privkey || privkey[0] == '\0')) {
@@ -286,11 +378,12 @@ int tul_cisco_cli_show(const char *cmd, char *out, size_t out_cap)
         return -1;
     }
     const char *pstr = (port_s && port_s[0] != '\0') ? port_s : "22";
-    int port_num = atoi(pstr);
-    if (port_num < 1 || port_num > 65535) {
+    long port_val = 0L;
+    if (tul_parse_int_strict(pstr, 1L, 65535L, &port_val) != 0) {
         snprintf(out, out_cap, "{\"error\":\"invalid TUL_CLI_PORT\"}");
         return -1;
     }
+    int port_num = (int)port_val;
 
     if (libssh2_init(0) != 0) {
         snprintf(out, out_cap, "{\"error\":\"libssh2_init failed\"}");
@@ -372,14 +465,23 @@ int tul_cisco_cli_show(const char *cmd, char *out, size_t out_cap)
     char sha[65];
     tul_sha256_hex((const uint8_t *)raw, strlen(raw), sha);
     tul_json_escape(raw, esc, 24576U);
+    char e_host[300];
+    tul_json_escape(host, e_host, sizeof(e_host));
     snprintf(out, out_cap,
              "{\"host\":\"%s\",\"port\":%d,\"command\":\"%s\",\"output\":\"%s\",\"sha256\":\"%s\"}",
-             host, port_num, norm, esc, sha);
+             e_host, port_num, norm, esc, sha);
     rc = 0;
 
 cleanup:
-    free(raw);
-    free(esc);
+    if (raw) {
+        tul_secure_wipe(raw, 16384U);
+        free(raw);
+    }
+    if (esc) {
+        tul_secure_wipe(esc, 24576U);
+        free(esc);
+    }
+    tul_secure_wipe(&kbd_ctx, sizeof(kbd_ctx));
     if (ch) {
         libssh2_channel_close(ch);
         libssh2_channel_free(ch);

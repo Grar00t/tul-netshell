@@ -9,11 +9,12 @@
 #include <string.h>
 #include <strings.h>
 
-static void wipe_mem(void *ptr, size_t len)
+static void sup_wipe_slist(struct curl_slist *list)
 {
-    volatile unsigned char *p = (volatile unsigned char *)ptr;
-    while (len--) {
-        *p++ = 0U;
+    for (struct curl_slist *it = list; it != NULL; it = it->next) {
+        if (it->data) {
+            tul_secure_wipe(it->data, strlen(it->data));
+        }
     }
 }
 
@@ -148,7 +149,11 @@ int tul_support_extract_token(const char *json, char *tok_out, size_t tok_cap)
         tok_out[pos++] = *p++;
     }
     tok_out[pos] = '\0';
-    return (*p == '"' && pos > 0U) ? 0 : -1;
+    if (*p != '"' || pos == 0U) {
+        tul_secure_wipe(tok_out, tok_cap);
+        return -1;
+    }
+    return 0;
 }
 
 typedef struct {
@@ -160,16 +165,25 @@ typedef struct {
 static size_t sup_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     sup_buf_t *m = (sup_buf_t *)userdata;
-    size_t bytes = size * nmemb;
-    if (m->len + bytes >= m->cap) {
-        bytes = (m->cap > m->len + 1U) ? (m->cap - m->len - 1U) : 0U;
+    if (!m || !m->buf || m->cap == 0U) {
+        return 0U;
+    }
+    if (size != 0U && nmemb > SIZE_MAX / size) {
+        return 0U;
+    }
+    size_t total = size * nmemb;
+    size_t bytes = total;
+    if (m->len >= m->cap - 1U) {
+        bytes = 0U;
+    } else if (bytes > m->cap - 1U - m->len) {
+        bytes = m->cap - 1U - m->len;
     }
     if (bytes > 0U) {
         memcpy(m->buf + m->len, ptr, bytes);
         m->len += bytes;
         m->buf[m->len] = '\0';
     }
-    return size * nmemb;
+    return total;
 }
 
 static void apply_strict_https(CURL *curl, const char *ca_bundle)
@@ -238,6 +252,7 @@ int tul_support_query(const char *op, const char *arg, char *out, size_t out_cap
     curl_easy_setopt(tc, CURLOPT_URL, tok_url);
     curl_easy_setopt(tc, CURLOPT_POST, 1L);
     curl_easy_setopt(tc, CURLOPT_POSTFIELDS, "grant_type=client_credentials");
+    curl_easy_setopt(tc, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(tc, CURLOPT_USERNAME, cid);
     curl_easy_setopt(tc, CURLOPT_PASSWORD, csec);
     curl_easy_setopt(tc, CURLOPT_HTTPHEADER, thdrs);
@@ -256,11 +271,11 @@ int tul_support_query(const char *op, const char *arg, char *out, size_t out_cap
     memset(access_tok, 0, sizeof(access_tok));
     int tok_ok = (tres == CURLE_OK && tcode >= 200L && tcode < 300L &&
                   tul_support_extract_token(tresp, access_tok, sizeof(access_tok)) == 0);
-    wipe_mem(tresp, 8192U);
+    tul_secure_wipe(tresp, 8192U);
     free(tresp);
 
     if (!tok_ok) {
-        wipe_mem(access_tok, sizeof(access_tok));
+        tul_secure_wipe(access_tok, sizeof(access_tok));
         snprintf(out, out_cap, "{\"error\":\"Cisco OAuth2 token exchange failed (http=%ld)\"}", tcode);
         return -1;
     }
@@ -268,7 +283,7 @@ int tul_support_query(const char *op, const char *arg, char *out, size_t out_cap
     /* Step 2: Strictly read-only HTTPS GET with Bearer token */
     CURL *curl = curl_easy_init();
     if (!curl) {
-        wipe_mem(access_tok, sizeof(access_tok));
+        tul_secure_wipe(access_tok, sizeof(access_tok));
         snprintf(out, out_cap, "{\"error\":\"libcurl init failed\"}");
         return -1;
     }
@@ -280,19 +295,20 @@ int tul_support_query(const char *op, const char *arg, char *out, size_t out_cap
     hdrs = curl_slist_append(hdrs, "Accept: application/json");
     char *auth_hdr = (char *)malloc(4200U);
     if (!auth_hdr) {
-        wipe_mem(access_tok, sizeof(access_tok));
+        tul_secure_wipe(access_tok, sizeof(access_tok));
         curl_slist_free_all(hdrs);
         curl_easy_cleanup(curl);
         return -1;
     }
     snprintf(auth_hdr, 4200U, "Authorization: Bearer %s", access_tok);
     hdrs = curl_slist_append(hdrs, auth_hdr);
-    wipe_mem(auth_hdr, 4200U);
+    tul_secure_wipe(auth_hdr, 4200U);
     free(auth_hdr);
-    wipe_mem(access_tok, sizeof(access_tok));
+    tul_secure_wipe(access_tok, sizeof(access_tok));
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sup_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
@@ -305,6 +321,7 @@ int tul_support_query(const char *op, const char *arg, char *out, size_t out_cap
     if (http_code) {
         *http_code = code;
     }
+    sup_wipe_slist(hdrs);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
 
