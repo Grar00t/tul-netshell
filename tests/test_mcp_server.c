@@ -117,6 +117,65 @@ int main(void)
     assert(strstr(resp, "\"isError\":true") != NULL);
     assert(strstr(resp, "ISE_IP") != NULL);
 
+    /* Hardened tul_acl_audit: multi-rule shadowed & broad permits + structured JSON error cases */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_acl_audit\","
+        "\"arguments\":{\"src_ip\":\"192.168.1.5\",\"dst_ip\":\"10.0.0.8\",\"proto\":\"tcp\","
+        "\"dst_port\":443,\"rules\":\"permit:any:0.0.0.0/0:10.0.0.0/8:any;"
+        "deny:tcp:192.168.1.0/24:10.0.0.8/32:443;"
+        "permit:udp:172.16.0.0/12:0.0.0.0/0:53;"
+        "deny:udp:172.16.1.0/24:8.8.8.8/32:53\"}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":false") != NULL);
+    assert(strstr(resp, "broad_permits\\\":2") != NULL);
+    assert(strstr(resp, "shadowed_rules\\\":2") != NULL);
+    assert(strstr(resp, "broad_indices\\\":[0,2]") != NULL);
+    assert(strstr(resp, "shadowed_by\\\":0") != NULL);
+    assert(strstr(resp, "shadowed_by\\\":2") != NULL);
+
+    /* Malformed ACL rule (missing colon fields) -> structured JSON diagnostic */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_acl_audit\","
+        "\"arguments\":{\"src_ip\":\"192.168.1.5\",\"dst_ip\":\"10.0.0.8\",\"proto\":\"tcp\","
+        "\"dst_port\":443,\"rules\":\"permit:tcp:0.0.0.0/0\"}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "acl_validation_failed") != NULL);
+    assert(strstr(resp, "bad_field_count") != NULL);
+    assert(strstr(resp, "rule_index\\\":0") != NULL);
+
+    /* Malformed ACL rule (unsupported protocol on rule 1) -> structured JSON diagnostic */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_acl_audit\","
+        "\"arguments\":{\"src_ip\":\"192.168.1.5\",\"dst_ip\":\"10.0.0.8\",\"proto\":\"tcp\","
+        "\"dst_port\":443,\"rules\":\"permit:tcp:10.0.0.0/8:10.0.0.1/32:443;permit:gre:0.0.0.0/0:10.0.0.0/8:443\"}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "invalid_protocol") != NULL);
+    assert(strstr(resp, "rule_index\\\":1") != NULL);
+
+    /* Hardened tul_tls_inspect error paths (invalid port, URL injection host, missing host) */
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_tls_inspect\","
+        "\"arguments\":{\"host\":\"example.com\",\"port\":0}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "INVALID_PORT") != NULL);
+
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_tls_inspect\","
+        "\"arguments\":{\"host\":\"user@127.0.0.1\",\"port\":443}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "INVALID_HOST") != NULL);
+
+    assert(tul_mcp_handle_line(
+        "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"tul_tls_inspect\","
+        "\"arguments\":{\"port\":443}}}",
+        resp, sizeof(resp)) == 0);
+    assert(strstr(resp, "\"isError\":true") != NULL);
+    assert(strstr(resp, "MISSING_HOST") != NULL);
+
     printf("test_mcp_server: OK\n");
     return 0;
 }

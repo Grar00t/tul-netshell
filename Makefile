@@ -40,13 +40,20 @@ TEST_SRCS := \
 	tests/test_cisco_support.c \
 	tests/test_cisco_cloud.c \
 	tests/test_netconf_ssh.c \
-	tests/test_mcp_server.c
+	tests/test_mcp_server.c \
+	tests/test_ipc_pipe.c
 
 TEST_BINS := $(patsubst tests/%.c,$(BUILD)/%,$(TEST_SRCS))
+IPC_BIN := $(BUILD)/g4-tul-ipc
 
-.PHONY: all xdp test san clean
+.PHONY: all ipc xdp test san clean
 
 all: $(BIN)
+
+ipc: $(BIN) $(IPC_BIN)
+
+$(IPC_BIN): examples/g4_tul_ipc.c | $(BUILD)
+	$(CC) $(CFLAGS) $< -o $@
 
 xdp: $(BUILD)/tul_xdp_drop.o
 
@@ -65,10 +72,10 @@ $(BIN): $(MAIN_OBJ) $(CORE_OBJS)
 $(BUILD)/test_%: tests/test_%.c $(CORE_OBJS) | $(BUILD)
 	$(CC) $(CFLAGS) $(CURL_INC) $< $(CORE_OBJS) -o $@ $(LDFLAGS)
 
-test: $(TEST_BINS)
+test: $(BIN) $(IPC_BIN) $(TEST_BINS)
 	@for t in $(TEST_BINS); do echo "RUN $$t"; "$$t"; done
 
-san: | $(BUILD)
+san: $(BIN) $(IPC_BIN) | $(BUILD)
 	@for s in $(TEST_SRCS); do \
 		out=$(BUILD)/san_$$(basename $$s .c); \
 		$(CC) $(SANFLAGS) $(CURL_INC) $$s $(CORE_SRCS) -o $$out $(LDFLAGS) && "$$out"; \

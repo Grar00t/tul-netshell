@@ -47,6 +47,73 @@ int main(void)
     assert(aud.broad_permit_count == 1);
     assert(aud.shadowed_count == 1);
     assert(aud.shadowed_indices[0] == 1);
+    assert(aud.shadowed_by[0] == 0);
+
+    /* Multi-rule ACL edge cases: multiple broad permits (src 0/0 + dst 0/0),
+     * multiple shadowed rules (any shadows tcp/udp, range shadows exact port),
+     * and implicit deny fallback. */
+    const char *multi_spec =
+        "permit:any:0.0.0.0/0:10.0.0.0/8:any;"
+        "deny:tcp:10.1.2.0/24:10.0.0.5/32:443;"
+        "allow:udp:192.168.0.0/16:0.0.0.0/0:1000-2000;"
+        "drop:udp:192.168.1.0/24:8.8.8.8/32:1500";
+    assert(tul_parse_acl_rules_ex(multi_spec, rules, TUL_MAX_ACL_RULES, &rcount, NULL, 0U) == 0);
+    assert(rcount == 4);
+
+    assert(tul_acl_audit_and_simulate(rules, rcount, "192.168.1.50", "8.8.8.8", "udp", 1500, &aud) == 0);
+    assert(aud.verdict_permit == 1);
+    assert(aud.matched_index == 2);
+    assert(aud.broad_permit_count == 2);
+    assert(aud.broad_indices[0] == 0 && aud.broad_indices[1] == 2);
+    assert(aud.shadowed_count == 2);
+    assert(aud.shadowed_indices[0] == 1 && aud.shadowed_by[0] == 0);
+    assert(aud.shadowed_indices[1] == 3 && aud.shadowed_by[1] == 2);
+
+    /* Implicit deny when no rule matches */
+    assert(tul_acl_audit_and_simulate(rules, rcount, "172.16.0.1", "1.1.1.1", "tcp", 22, &aud) == 0);
+    assert(aud.verdict_permit == 0);
+    assert(aud.matched_index == -1);
+    assert(strcmp(aud.verdict_reason, "implicit_deny") == 0);
+
+    /* Structured JSON error diagnostics on malformed ACL rules */
+    char err_json[512];
+    assert(tul_parse_acl_rules_ex("permit:tcp:0.0.0.0/0:10.0.0.0/8", rules,
+                                  TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"error\":\"acl_validation_failed\"") != NULL);
+    assert(strstr(err_json, "\"code\":\"bad_field_count\"") != NULL);
+    assert(strstr(err_json, "\"rule_index\":0") != NULL);
+
+    /* Extra colon field must be rejected, never silently ignored */
+    assert(tul_parse_acl_rules_ex("permit:tcp:0.0.0.0/0:10.0.0.0/8:443:extra", rules,
+                                  TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"bad_field_count\"") != NULL);
+
+    /* Empty colon field (::) must not be collapsed */
+    assert(tul_parse_acl_rules_ex("permit::0.0.0.0/0:10.0.0.0/8:443", rules,
+                                  TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_protocol\"") != NULL);
+
+    /* Malformed second rule reports rule_index=1 */
+    assert(tul_parse_acl_rules_ex("permit:tcp:10.0.0.0/8:10.0.0.1/32:443;reject:tcp:10.0.0.0/8:10.0.0.2/32:80",
+                                  rules, TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_action\"") != NULL);
+    assert(strstr(err_json, "\"rule_index\":1") != NULL);
+
+    /* Invalid port range syntax (non-numeric / inverted / trailing garbage) */
+    assert(tul_parse_acl_rules_ex("permit:tcp:10.0.0.0/8:10.0.0.1/32:80-abc", rules,
+                                  TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_port_range\"") != NULL);
+
+    assert(tul_parse_acl_rules_ex("permit:tcp:10.0.0.0/8:10.0.0.1/32:443-80", rules,
+                                  TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_port_range\"") != NULL);
+
+    assert(tul_parse_acl_rules_ex("permit:tcp:999.0.0.0/8:10.0.0.1/32:443", rules,
+                                  TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"invalid_src_cidr\"") != NULL);
+
+    assert(tul_parse_acl_rules_ex("", rules, TUL_MAX_ACL_RULES, &rcount, err_json, sizeof(err_json)) != 0);
+    assert(strstr(err_json, "\"code\":\"empty_ruleset\"") != NULL);
 
     printf("test_tul_util: OK\n");
     return 0;

@@ -1,6 +1,8 @@
 #include "tul_util.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,16 +93,8 @@ int tul_parse_cidr(const char *s, uint32_t *out_net, uint32_t *out_mask, int *ou
         ip_buf[ip_len] = '\0';
 
         const char *p = slash + 1;
-        if (!isdigit((unsigned char)*p)) {
-            return -1;
-        }
-        long pval = strtol(p, NULL, 10);
-        for (size_t i = 0; p[i] != '\0'; ++i) {
-            if (!isdigit((unsigned char)p[i])) {
-                return -1;
-            }
-        }
-        if (pval < 0 || pval > 32) {
+        long pval = 0;
+        if (tul_parse_int_strict(p, 0L, 32L, &pval) != 0) {
             return -1;
         }
         prefix = (int)pval;
@@ -226,6 +220,21 @@ int tul_decode_ja4(const char *ja4, tul_ja4_info_t *out)
         return -1;
     }
 
+    if (ja4[0] != 't' && ja4[0] != 'q' && ja4[0] != 'd') {
+        return -1;
+    }
+    if (ja4[3] != 'd' && ja4[3] != 'i') {
+        return -1;
+    }
+    if (!isalnum((unsigned char)ja4[8]) || !isalnum((unsigned char)ja4[9])) {
+        return -1;
+    }
+    for (int i = 0; i < 12; ++i) {
+        if (!isxdigit((unsigned char)u1[1 + i]) || !isxdigit((unsigned char)u2[1 + i])) {
+            return -1;
+        }
+    }
+
     out->transport = ja4[0];
     if (ja4[1] == '1' && ja4[2] == '3') {
         snprintf(out->version, sizeof(out->version), "TLS 1.3");
@@ -266,6 +275,9 @@ int tul_base64_encode(const uint8_t *in, size_t len, char *out, size_t out_cap)
         return -1;
     }
     if (!in && len > 0) {
+        return -1;
+    }
+    if (len > ((SIZE_MAX - 1U) / 4U) * 3U) {
         return -1;
     }
     size_t needed = ((len + 2U) / 3U) * 4U + 1U;
@@ -399,6 +411,74 @@ int tul_ct_streq(const char *a, const char *b)
     return diff == 0U;
 }
 
+void tul_secure_wipe(void *ptr, size_t len)
+{
+    if (!ptr || len == 0U) {
+        return;
+    }
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    while (len--) {
+        *p++ = 0U;
+    }
+}
+
+int tul_parse_int_strict(const char *s, long min_val, long max_val, long *out_val)
+{
+    if (!s || s[0] == '\0' || !out_val) {
+        return -1;
+    }
+    const char *p = s;
+    if (*p == '-') {
+        if (min_val >= 0L) {
+            return -1;
+        }
+        p++;
+    }
+    if (!isdigit((unsigned char)*p)) {
+        return -1;
+    }
+    while (*p != '\0') {
+        if (!isdigit((unsigned char)*p)) {
+            return -1;
+        }
+        p++;
+    }
+    errno = 0;
+    char *endp = NULL;
+    long v = strtol(s, &endp, 10);
+    if (errno == ERANGE || !endp || *endp != '\0' || v < min_val || v > max_val) {
+        return -1;
+    }
+    *out_val = v;
+    return 0;
+}
+
+int tul_append_fmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...)
+{
+    if (!buf || cap == 0U || !pos || !fmt) {
+        return -1;
+    }
+    if (*pos >= cap) {
+        buf[cap - 1U] = '\0';
+        return -1;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *pos, cap - *pos, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        buf[*pos] = '\0';
+        return -1;
+    }
+    if ((size_t)n >= cap - *pos) {
+        *pos = cap - 1U;
+        buf[*pos] = '\0';
+        return -1;
+    }
+    *pos += (size_t)n;
+    return 0;
+}
+
 void tul_json_escape(const char *src, char *dst, size_t dst_cap)
 {
     if (!dst || dst_cap == 0) {
@@ -409,28 +489,28 @@ void tul_json_escape(const char *src, char *dst, size_t dst_cap)
         return;
     }
     size_t j = 0;
-    for (size_t i = 0; src[i] != '\0' && j + 2U < dst_cap; ++i) {
+    for (size_t i = 0; src[i] != '\0' && j + 1U < dst_cap; ++i) {
         unsigned char c = (unsigned char)src[i];
         if (c == '"' || c == '\\') {
-            if (j + 3U >= dst_cap) {
+            if (j + 2U >= dst_cap) {
                 break;
             }
             dst[j++] = '\\';
             dst[j++] = (char)c;
         } else if (c == '\n') {
-            if (j + 3U >= dst_cap) {
+            if (j + 2U >= dst_cap) {
                 break;
             }
             dst[j++] = '\\';
             dst[j++] = 'n';
         } else if (c == '\r') {
-            if (j + 3U >= dst_cap) {
+            if (j + 2U >= dst_cap) {
                 break;
             }
             dst[j++] = '\\';
             dst[j++] = 'r';
         } else if (c == '\t') {
-            if (j + 3U >= dst_cap) {
+            if (j + 2U >= dst_cap) {
                 break;
             }
             dst[j++] = '\\';
@@ -493,7 +573,7 @@ int tul_preview_flowspec(const char *cidr, const char *proto, int port, char *ou
 
 static int parse_port_range(const char *s, uint16_t *pmin, uint16_t *pmax)
 {
-    if (!s || !pmin || !pmax) {
+    if (!s || s[0] == '\0' || !pmin || !pmax) {
         return -1;
     }
     if (strcmp(s, "any") == 0 || strcmp(s, "*") == 0) {
@@ -503,22 +583,28 @@ static int parse_port_range(const char *s, uint16_t *pmin, uint16_t *pmax)
     }
     const char *dash = strchr(s, '-');
     if (dash) {
-        long a = strtol(s, NULL, 10);
-        long b = strtol(dash + 1, NULL, 10);
-        if (a < 0 || b > 65535 || a > b) {
+        if (dash == s || dash[1] == '\0' || strchr(dash + 1, '-') != NULL) {
+            return -1;
+        }
+        size_t llen = (size_t)(dash - s);
+        if (llen >= 16U) {
+            return -1;
+        }
+        char left[16];
+        memcpy(left, s, llen);
+        left[llen] = '\0';
+        long a = 0, b = 0;
+        if (tul_parse_int_strict(left, 0L, 65535L, &a) != 0 ||
+            tul_parse_int_strict(dash + 1, 0L, 65535L, &b) != 0 ||
+            a > b) {
             return -1;
         }
         *pmin = (uint16_t)a;
         *pmax = (uint16_t)b;
         return 0;
     }
-    for (size_t i = 0; s[i] != '\0'; ++i) {
-        if (!isdigit((unsigned char)s[i])) {
-            return -1;
-        }
-    }
-    long v = strtol(s, NULL, 10);
-    if (v < 0 || v > 65535) {
+    long v = 0;
+    if (tul_parse_int_strict(s, 0L, 65535L, &v) != 0) {
         return -1;
     }
     *pmin = (uint16_t)v;
@@ -526,38 +612,107 @@ static int parse_port_range(const char *s, uint16_t *pmin, uint16_t *pmax)
     return 0;
 }
 
-int tul_parse_acl_rules(const char *spec, tul_acl_rule_t *rules, int max_rules, int *out_count)
+static void acl_set_err(char *err_json, size_t err_cap, const char *code,
+                        int rule_index, const char *detail)
 {
+    if (!err_json || err_cap == 0U) {
+        return;
+    }
+    char esc_d[256];
+    tul_json_escape(detail ? detail : "malformed ACL input", esc_d, sizeof(esc_d));
+    if (rule_index >= 0) {
+        snprintf(err_json, err_cap,
+                 "{\"error\":\"acl_validation_failed\",\"code\":\"%s\",\"rule_index\":%d,\"detail\":\"%s\"}",
+                 code, rule_index, esc_d);
+    } else {
+        snprintf(err_json, err_cap,
+                 "{\"error\":\"acl_validation_failed\",\"code\":\"%s\",\"detail\":\"%s\"}",
+                 code, esc_d);
+    }
+}
+
+static int valid_acl_proto(const char *proto)
+{
+    return proto &&
+           (strcmp(proto, "tcp") == 0 || strcmp(proto, "udp") == 0 ||
+            strcmp(proto, "icmp") == 0 || strcmp(proto, "any") == 0);
+}
+
+int tul_parse_acl_rules_ex(const char *spec, tul_acl_rule_t *rules, int max_rules,
+                           int *out_count, char *err_json, size_t err_cap)
+{
+    if (err_json && err_cap > 0U) {
+        err_json[0] = '\0';
+    }
     if (!spec || !rules || max_rules <= 0 || !out_count) {
+        acl_set_err(err_json, err_cap, "invalid_arguments", -1, "NULL or invalid ACL parser arguments");
         return -1;
     }
     *out_count = 0;
-    char buf[4096];
-    if (strlen(spec) >= sizeof(buf)) {
+    size_t slen = strlen(spec);
+    if (slen == 0U) {
+        acl_set_err(err_json, err_cap, "empty_ruleset", -1, "ACL rules specification is empty");
         return -1;
     }
-    snprintf(buf, sizeof(buf), "%s", spec);
+    char buf[4096];
+    if (slen >= sizeof(buf)) {
+        acl_set_err(err_json, err_cap, "spec_too_large", -1,
+                    "ACL rules specification exceeds maximum length of 4095 bytes");
+        return -1;
+    }
+    memcpy(buf, spec, slen + 1U);
 
-    char *save_rule = NULL;
-    for (char *tok = strtok_r(buf, ";", &save_rule); tok != NULL; tok = strtok_r(NULL, ";", &save_rule)) {
-        if (*out_count >= max_rules) {
-            return -1;
+    char *cursor = buf;
+    while (cursor != NULL) {
+        char *semi = strchr(cursor, ';');
+        if (semi) {
+            *semi = '\0';
         }
-        while (*tok == ' ') {
+        char *tok = cursor;
+        cursor = semi ? (semi + 1) : NULL;
+
+        while (*tok == ' ' || *tok == '\t') {
             tok++;
         }
-        if (*tok == '\0') {
+        size_t tlen = strlen(tok);
+        while (tlen > 0U && (tok[tlen - 1U] == ' ' || tok[tlen - 1U] == '\t')) {
+            tok[--tlen] = '\0';
+        }
+        if (tlen == 0U) {
             continue;
         }
-        char *parts[5];
-        int p = 0;
-        char *save_field = NULL;
-        for (char *f = strtok_r(tok, ":", &save_field); f != NULL && p < 5; f = strtok_r(NULL, ":", &save_field)) {
-            parts[p++] = f;
-        }
-        if (p != 5) {
+        int ridx = *out_count;
+        if (ridx >= max_rules) {
+            acl_set_err(err_json, err_cap, "too_many_rules", ridx,
+                        "ACL rule count exceeds maximum limit");
+            *out_count = 0;
             return -1;
         }
+
+        /* Split strictly on ':' without collapsing empty fields or dropping extra fields */
+        char *parts[6];
+        int p = 0;
+        char *fcur = tok;
+        while (fcur != NULL) {
+            char *colon = strchr(fcur, ':');
+            if (colon) {
+                *colon = '\0';
+            }
+            if (p < 6) {
+                parts[p] = fcur;
+            }
+            p++;
+            fcur = colon ? (colon + 1) : NULL;
+        }
+        if (p != 5) {
+            char msg[128];
+            snprintf(msg, sizeof(msg),
+                     "expected 5 colon-separated fields (action:proto:src_cidr:dst_cidr:port), got %d", p);
+            acl_set_err(err_json, err_cap, "bad_field_count", ridx, msg);
+            *out_count = 0;
+            return -1;
+        }
+
         tul_acl_rule_t r;
         memset(&r, 0, sizeof(r));
         if (strcmp(parts[0], "permit") == 0 || strcmp(parts[0], "allow") == 0) {
@@ -565,25 +720,48 @@ int tul_parse_acl_rules(const char *spec, tul_acl_rule_t *rules, int max_rules, 
         } else if (strcmp(parts[0], "deny") == 0 || strcmp(parts[0], "drop") == 0) {
             r.permit = 0;
         } else {
+            acl_set_err(err_json, err_cap, "invalid_action", ridx,
+                        "action must be permit, allow, deny, or drop");
+            *out_count = 0;
             return -1;
         }
-        if (strcmp(parts[1], "tcp") != 0 && strcmp(parts[1], "udp") != 0 &&
-            strcmp(parts[1], "icmp") != 0 && strcmp(parts[1], "any") != 0) {
+        if (!valid_acl_proto(parts[1])) {
+            acl_set_err(err_json, err_cap, "invalid_protocol", ridx,
+                        "protocol must be tcp, udp, icmp, or any");
+            *out_count = 0;
             return -1;
         }
         snprintf(r.proto, sizeof(r.proto), "%s", parts[1]);
         if (tul_parse_cidr(parts[2], &r.src_net, &r.src_mask, &r.src_prefix) != 0) {
+            acl_set_err(err_json, err_cap, "invalid_src_cidr", ridx,
+                        "invalid source IPv4/CIDR field");
+            *out_count = 0;
             return -1;
         }
         if (tul_parse_cidr(parts[3], &r.dst_net, &r.dst_mask, &r.dst_prefix) != 0) {
+            acl_set_err(err_json, err_cap, "invalid_dst_cidr", ridx,
+                        "invalid destination IPv4/CIDR field");
+            *out_count = 0;
             return -1;
         }
         if (parse_port_range(parts[4], &r.port_min, &r.port_max) != 0) {
+            acl_set_err(err_json, err_cap, "invalid_port_range", ridx,
+                        "port must be any, *, 0-65535, or min-max with min <= max");
+            *out_count = 0;
             return -1;
         }
         rules[(*out_count)++] = r;
     }
-    return (*out_count > 0) ? 0 : -1;
+    if (*out_count == 0) {
+        acl_set_err(err_json, err_cap, "empty_ruleset", -1, "ACL rules specification contains no rules");
+        return -1;
+    }
+    return 0;
+}
+
+int tul_parse_acl_rules(const char *spec, tul_acl_rule_t *rules, int max_rules, int *out_count)
+{
+    return tul_parse_acl_rules_ex(spec, rules, max_rules, out_count, NULL, 0U);
 }
 
 static int cidr_contains(uint32_t sup_net, uint32_t sup_mask, int sup_pfx,
@@ -613,17 +791,38 @@ static int rule_shadows(const tul_acl_rule_t *earlier, const tul_acl_rule_t *lat
     return (earlier->port_min <= later->port_min) && (earlier->port_max >= later->port_max);
 }
 
-int tul_acl_audit_and_simulate(const tul_acl_rule_t *rules, int rule_count,
-                               const char *src_ip, const char *dst_ip,
-                               const char *proto, int dst_port,
-                               tul_acl_audit_t *out)
+int tul_acl_audit_and_simulate_ex(const tul_acl_rule_t *rules, int rule_count,
+                                  const char *src_ip, const char *dst_ip,
+                                  const char *proto, int dst_port,
+                                  tul_acl_audit_t *out, char *err_json, size_t err_cap)
 {
-    if (!rules || rule_count <= 0 || rule_count > TUL_MAX_ACL_RULES ||
-        !src_ip || !dst_ip || !proto || dst_port < 0 || dst_port > 65535 || !out) {
+    if (err_json && err_cap > 0U) {
+        err_json[0] = '\0';
+    }
+    if (!rules || rule_count <= 0 || rule_count > TUL_MAX_ACL_RULES || !out) {
+        acl_set_err(err_json, err_cap, "invalid_rule_count", -1,
+                    "rule_count must be between 1 and 64");
+        return -1;
+    }
+    if (!valid_acl_proto(proto)) {
+        acl_set_err(err_json, err_cap, "invalid_protocol", -1,
+                    "5-tuple protocol must be tcp, udp, icmp, or any");
+        return -1;
+    }
+    if (dst_port < 0 || dst_port > 65535) {
+        acl_set_err(err_json, err_cap, "invalid_dst_port", -1,
+                    "5-tuple dst_port must be in range 0..65535");
         return -1;
     }
     uint32_t sip = 0, dip = 0;
-    if (tul_parse_ipv4(src_ip, &sip) != 0 || tul_parse_ipv4(dst_ip, &dip) != 0) {
+    if (!src_ip || tul_parse_ipv4(src_ip, &sip) != 0) {
+        acl_set_err(err_json, err_cap, "invalid_src_ip", -1,
+                    "5-tuple src_ip must be a valid IPv4 address");
+        return -1;
+    }
+    if (!dst_ip || tul_parse_ipv4(dst_ip, &dip) != 0) {
+        acl_set_err(err_json, err_cap, "invalid_dst_ip", -1,
+                    "5-tuple dst_ip must be a valid IPv4 address");
         return -1;
     }
     memset(out, 0, sizeof(*out));
@@ -659,5 +858,14 @@ int tul_acl_audit_and_simulate(const tul_acl_rule_t *rules, int rule_count,
         }
     }
     return 0;
+}
+
+int tul_acl_audit_and_simulate(const tul_acl_rule_t *rules, int rule_count,
+                               const char *src_ip, const char *dst_ip,
+                               const char *proto, int dst_port,
+                               tul_acl_audit_t *out)
+{
+    return tul_acl_audit_and_simulate_ex(rules, rule_count, src_ip, dst_ip,
+                                         proto, dst_port, out, NULL, 0U);
 }
 

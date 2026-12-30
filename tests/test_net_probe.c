@@ -47,6 +47,38 @@ int main(void)
     assert(strstr(lat_json, "\"jitter_ms\":") != NULL);
 
     close(lfd);
+
+    /* tul_probe_tls_cert error handling & structured JSON diagnostics */
+    char tls_out[1024];
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("", 443, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"INVALID_HOST\"") != NULL);
+
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("example.com", 0, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"INVALID_PORT\"") != NULL);
+
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("example.com", 70000, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"INVALID_PORT\"") != NULL);
+
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("user@127.0.0.1", 443, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"INVALID_HOST\"") != NULL);
+
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("127.0.0.1/admin", 443, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"INVALID_HOST\"") != NULL);
+
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("127.0.0.1:80#frag", 443, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"INVALID_HOST\"") != NULL);
+
+    /* Closed loopback port must fail cleanly with structured TLS_HANDSHAKE_FAILED JSON */
+    memset(tls_out, 0xA5, sizeof(tls_out));
+    assert(tul_probe_tls_cert("127.0.0.1", (int)open_port, 1, tls_out, sizeof(tls_out)) != 0);
+    assert(strstr(tls_out, "\"code\":\"TLS_HANDSHAKE_FAILED\"") != NULL);
+
     printf("test_net_probe: OK\n");
     return 0;
 }

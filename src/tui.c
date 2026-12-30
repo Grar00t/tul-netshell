@@ -314,14 +314,23 @@ int tul_exec_command_view(const char *cmd, tul_view_t *view, char *out, size_t o
     if (strcmp(argv[0], "acl-check") == 0 && argc >= 6) {
         tul_acl_rule_t rules[TUL_MAX_ACL_RULES];
         int rcount = 0;
-        if (tul_parse_acl_rules(argv[5], rules, TUL_MAX_ACL_RULES, &rcount) != 0) {
-            snprintf(out, out_cap, "Invalid ACL ruleset");
+        char err_json[512];
+        if (tul_parse_acl_rules_ex(argv[5], rules, TUL_MAX_ACL_RULES, &rcount,
+                                   err_json, sizeof(err_json)) != 0) {
+            snprintf(out, out_cap, "%s", as_json ? err_json : err_json);
             return -1;
         }
-        int dport = (int)strtol(argv[4], NULL, 10);
+        long dport_l = 0;
+        if (tul_parse_int_strict(argv[4], 0L, 65535L, &dport_l) != 0) {
+            snprintf(out, out_cap,
+                     "{\"error\":\"acl_validation_failed\",\"code\":\"invalid_dst_port\","
+                     "\"detail\":\"5-tuple dst_port must be in range 0..65535\"}");
+            return -1;
+        }
         tul_acl_audit_t aud;
-        if (tul_acl_audit_and_simulate(rules, rcount, argv[1], argv[2], argv[3], dport, &aud) != 0) {
-            snprintf(out, out_cap, "ACL evaluation failed");
+        if (tul_acl_audit_and_simulate_ex(rules, rcount, argv[1], argv[2], argv[3],
+                                          (int)dport_l, &aud, err_json, sizeof(err_json)) != 0) {
+            snprintf(out, out_cap, "%s", err_json);
             return -1;
         }
         if (as_json) {

@@ -69,31 +69,34 @@ int tul_probe_port(const char *host, uint16_t port, int timeout_ms, double *rtt_
 
 int tul_parse_port_list(const char *spec, uint16_t *ports, int max_ports, int *out_count)
 {
-    if (!spec || !ports || max_ports <= 0 || !out_count) {
+    if (!spec || spec[0] == '\0' || !ports || max_ports <= 0 || !out_count) {
         return -1;
     }
     *out_count = 0;
     char buf[512];
-    if (strlen(spec) >= sizeof(buf)) {
+    size_t slen = strlen(spec);
+    if (slen >= sizeof(buf)) {
         return -1;
     }
-    snprintf(buf, sizeof(buf), "%s", spec);
+    memcpy(buf, spec, slen + 1U);
 
-    char *save = NULL;
-    for (char *tok = strtok_r(buf, ",", &save); tok != NULL; tok = strtok_r(NULL, ",", &save)) {
+    char *cursor = buf;
+    while (cursor != NULL) {
+        char *comma = strchr(cursor, ',');
+        if (comma) {
+            *comma = '\0';
+        }
         if (*out_count >= max_ports) {
+            *out_count = 0;
             return -1;
         }
-        for (size_t i = 0; tok[i] != '\0'; ++i) {
-            if (!isdigit((unsigned char)tok[i])) {
-                return -1;
-            }
-        }
-        long p = strtol(tok, NULL, 10);
-        if (p < 1 || p > 65535) {
+        long p = 0L;
+        if (tul_parse_int_strict(cursor, 1L, 65535L, &p) != 0) {
+            *out_count = 0;
             return -1;
         }
         ports[(*out_count)++] = (uint16_t)p;
+        cursor = comma ? (comma + 1) : NULL;
     }
     return (*out_count > 0) ? 0 : -1;
 }
@@ -149,7 +152,13 @@ static void collect_banners(int *open_fds, const int *open_idx, int open_cnt,
             break;
         }
         int pr = poll(bpfds, (nfds_t)open_cnt, rem);
-        if (pr <= 0) {
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (pr == 0) {
             break;
         }
         for (int i = 0; i < open_cnt; ++i) {
@@ -273,7 +282,13 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
                 break;
             }
             int pr = poll(pfds, (nfds_t)batch, rem);
-            if (pr <= 0) {
+            if (pr < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (pr == 0) {
                 break;
             }
             double now = monotonic_ms();
@@ -283,12 +298,17 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
                 }
                 int err = 0;
                 socklen_t elen = sizeof(err);
-                if (getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+                if (!(pfds[i].revents & POLLNVAL) &&
+                    getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
                     report->results[base + i].state = TUL_PORT_OPEN;
                     report->results[base + i].rtt_ms = now - start_t[i];
-                    open_fds[open_cnt] = fds[i];
-                    open_idx[open_cnt] = base + i;
-                    open_cnt++;
+                    if (open_cnt < 32) {
+                        open_fds[open_cnt] = fds[i];
+                        open_idx[open_cnt] = base + i;
+                        open_cnt++;
+                    } else {
+                        close(fds[i]);
+                    }
                 } else {
                     report->results[base + i].state = TUL_PORT_CLOSED;
                     report->results[base + i].rtt_ms = now - start_t[i];
@@ -321,12 +341,15 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
     }
 
     char body[4096];
-    int pos = snprintf(body, sizeof(body), "%s|%d|%d|%d",
-                       report->target, report->open_count,
-                       report->closed_count, report->filtered_count);
-    for (int i = 0; i < report->port_count && pos > 0 && (size_t)pos < sizeof(body) - 64U; ++i) {
-        pos += snprintf(body + pos, sizeof(body) - (size_t)pos, "|%u:%d",
-                        (unsigned)report->results[i].port, (int)report->results[i].state);
+    size_t bpos = 0U;
+    (void)tul_append_fmt(body, sizeof(body), &bpos, "%s|%d|%d|%d",
+                         report->target, report->open_count,
+                         report->closed_count, report->filtered_count);
+    for (int i = 0; i < report->port_count; ++i) {
+        if (tul_append_fmt(body, sizeof(body), &bpos, "|%u:%d",
+                           (unsigned)report->results[i].port, (int)report->results[i].state) != 0) {
+            break;
+        }
     }
     tul_sha256_hex((const uint8_t *)body, strlen(body), report->sha256);
     return 0;
@@ -334,43 +357,58 @@ int tul_tcp_scan(const char *ipv4, const uint16_t *ports, int port_count,
 
 int tul_format_scan_report(const tul_scan_report_t *report, char *out, size_t out_cap, int as_json)
 {
-    if (!report || !out || out_cap == 0) {
+    if (!report || !out || out_cap == 0U) {
         return -1;
     }
-    size_t pos = 0;
+    out[0] = '\0';
+    size_t pos = 0U;
     if (as_json) {
-        pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                "{\"target\":\"%s\",\"open\":%d,\"closed\":%d,"
-                                "\"filtered\":%d,\"ports\":[",
-                                report->target, report->open_count,
-                                report->closed_count, report->filtered_count);
-        for (int i = 0; i < report->port_count && pos + 128U < out_cap; ++i) {
+        char e_tgt[128];
+        tul_json_escape(report->target, e_tgt, sizeof(e_tgt));
+        if (tul_append_fmt(out, out_cap, &pos,
+                           "{\"target\":\"%s\",\"open\":%d,\"closed\":%d,"
+                           "\"filtered\":%d,\"ports\":[",
+                           e_tgt, report->open_count,
+                           report->closed_count, report->filtered_count) != 0) {
+            return -1;
+        }
+        for (int i = 0; i < report->port_count; ++i) {
             const char *st = (report->results[i].state == TUL_PORT_OPEN) ? "open" :
                              (report->results[i].state == TUL_PORT_CLOSED) ? "closed" : "filtered";
             char esc[256];
             tul_json_escape(report->results[i].banner, esc, sizeof(esc));
-            pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                    "%s{\"port\":%u,\"state\":\"%s\",\"rtt_ms\":%.2f,\"banner\":\"%s\"}",
-                                    (i > 0) ? "," : "",
-                                    (unsigned)report->results[i].port,
-                                    st, report->results[i].rtt_ms, esc);
+            if (tul_append_fmt(out, out_cap, &pos,
+                               "%s{\"port\":%u,\"state\":\"%s\",\"rtt_ms\":%.2f,\"banner\":\"%s\"}",
+                               (i > 0) ? "," : "",
+                               (unsigned)report->results[i].port,
+                               st, report->results[i].rtt_ms, esc) != 0) {
+                return -1;
+            }
         }
-        snprintf(out + pos, out_cap - pos, "],\"sha256\":\"%s\"}", report->sha256);
+        if (tul_append_fmt(out, out_cap, &pos, "],\"sha256\":\"%s\"}", report->sha256) != 0) {
+            return -1;
+        }
     } else {
-        pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                "Scan Target: %s (open=%d closed=%d filtered=%d)\n",
-                                report->target, report->open_count,
-                                report->closed_count, report->filtered_count);
-        for (int i = 0; i < report->port_count && pos + 96U < out_cap; ++i) {
+        if (tul_append_fmt(out, out_cap, &pos,
+                           "Scan Target: %s (open=%d closed=%d filtered=%d)\n",
+                           report->target, report->open_count,
+                           report->closed_count, report->filtered_count) != 0) {
+            return -1;
+        }
+        for (int i = 0; i < report->port_count; ++i) {
             const char *st = (report->results[i].state == TUL_PORT_OPEN) ? "open" :
                              (report->results[i].state == TUL_PORT_CLOSED) ? "closed" : "filtered";
-            pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                    "  %5u/tcp  %-8s  %6.2f ms  %s\n",
-                                    (unsigned)report->results[i].port, st,
-                                    report->results[i].rtt_ms,
-                                    report->results[i].banner[0] ? report->results[i].banner : "-");
+            if (tul_append_fmt(out, out_cap, &pos,
+                               "  %5u/tcp  %-8s  %6.2f ms  %s\n",
+                               (unsigned)report->results[i].port, st,
+                               report->results[i].rtt_ms,
+                               report->results[i].banner[0] ? report->results[i].banner : "-") != 0) {
+                return -1;
+            }
         }
-        snprintf(out + pos, out_cap - pos, "SHA-256 Receipt: %s", report->sha256);
+        if (tul_append_fmt(out, out_cap, &pos, "SHA-256 Receipt: %s", report->sha256) != 0) {
+            return -1;
+        }
     }
     return 0;
 }
@@ -384,16 +422,25 @@ typedef struct {
 static size_t curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
     curl_mem_t *m = (curl_mem_t *)userdata;
-    size_t bytes = size * nmemb;
-    if (m->len + bytes >= m->cap) {
-        bytes = (m->cap > m->len + 1U) ? (m->cap - m->len - 1U) : 0U;
+    if (!m || !m->buf || m->cap == 0U) {
+        return 0U;
+    }
+    if (size != 0U && nmemb > SIZE_MAX / size) {
+        return 0U;
+    }
+    size_t total = size * nmemb;
+    size_t bytes = total;
+    if (m->len >= m->cap - 1U) {
+        bytes = 0U;
+    } else if (bytes > m->cap - 1U - m->len) {
+        bytes = m->cap - 1U - m->len;
     }
     if (bytes > 0U) {
         memcpy(m->buf + m->len, ptr, bytes);
         m->len += bytes;
         m->buf[m->len] = '\0';
     }
-    return size * nmemb;
+    return total;
 }
 
 int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_cap, int as_json)
@@ -494,6 +541,12 @@ int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_
             char ebuf[128] = {0};
             curl_mem_t mem = { ebuf, 0, sizeof(ebuf) };
             curl_easy_setopt(curl, CURLOPT_URL, "https://api.ipify.org");
+            curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+#ifdef CURLOPT_PROTOCOLS_STR
+            curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+            curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#endif
             curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 2500L);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
             curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
@@ -520,14 +573,16 @@ int tul_probe_nat(const char *custom_host, int check_ext, char *out, size_t out_
     tul_sha256_hex((const uint8_t *)body, strlen(body), sha);
 
     if (as_json) {
-        char e_srv[256], e_loc[384];
+        char e_gw[128], e_ext[128], e_srv[256], e_loc[384];
+        tul_json_escape(gw, e_gw, sizeof(e_gw));
+        tul_json_escape(ext_ip, e_ext, sizeof(e_ext));
         tul_json_escape(ssdp_server, e_srv, sizeof(e_srv));
         tul_json_escape(ssdp_location, e_loc, sizeof(e_loc));
         snprintf(out, out_cap,
                  "{\"gateway\":\"%s\",\"upnp_ssdp\":%s,\"upnp_server\":\"%s\","
                  "\"upnp_location\":\"%s\",\"external_ip\":\"%s\","
                  "\"cgnat_detected\":%s,\"sha256\":\"%s\"}",
-                 gw, ssdp_hit ? "true" : "false", e_srv, e_loc, ext_ip,
+                 e_gw, ssdp_hit ? "true" : "false", e_srv, e_loc, e_ext,
                  cgnat ? "true" : "false", sha);
     } else {
         if (ssdp_hit && (ssdp_server[0] || ssdp_location[0])) {
@@ -569,22 +624,71 @@ static void extract_cert_field(const struct curl_slist *slist, const char *prefi
     }
 }
 
+static int is_valid_tls_host(const char *host)
+{
+    if (!host || host[0] == '\0') {
+        return 0;
+    }
+    size_t len = strlen(host);
+    if (len > 253U) {
+        return 0;
+    }
+    if (host[0] == '.' || host[0] == '-' || host[len - 1U] == '.' || host[len - 1U] == '-') {
+        return 0;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)host[i];
+        if (isalnum(c) || c == '-' || c == '.') {
+            if (c == '.' && i > 0U && host[i - 1U] == '.') {
+                return 0;
+            }
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, size_t out_cap)
 {
-    if (!host || host[0] == '\0' || port < 1 || port > 65535 || !out || out_cap < 256U) {
+    if (!out || out_cap < 256U) {
+        if (out && out_cap > 0U) {
+            out[0] = '\0';
+        }
         return -1;
     }
-    if (tul_has_shell_metachar(host) || strchr(host, '/') != NULL) {
-        snprintf(out, out_cap, "{\"error\":\"invalid hostname for TLS inspect\"}");
+    if (!host || host[0] == '\0') {
+        snprintf(out, out_cap,
+                 "{\"error\":\"missing hostname for TLS inspect\",\"code\":\"INVALID_HOST\"}");
+        return -1;
+    }
+    if (port < 1 || port > 65535) {
+        snprintf(out, out_cap,
+                 "{\"error\":\"invalid TLS port %d (expected 1..65535)\",\"code\":\"INVALID_PORT\",\"port\":%d}",
+                 port, port);
+        return -1;
+    }
+    if (tul_has_shell_metachar(host) || !is_valid_tls_host(host)) {
+        char esc_h[192];
+        tul_json_escape(host, esc_h, sizeof(esc_h));
+        snprintf(out, out_cap,
+                 "{\"error\":\"invalid hostname for TLS inspect\",\"code\":\"INVALID_HOST\",\"host\":\"%s\"}",
+                 esc_h);
         return -1;
     }
 
     char url[320];
-    snprintf(url, sizeof(url), "https://%s:%d/", host, port);
+    int un = snprintf(url, sizeof(url), "https://%s:%d/", host, port);
+    if (un <= 0 || (size_t)un >= sizeof(url)) {
+        snprintf(out, out_cap,
+                 "{\"error\":\"TLS target URL exceeds buffer\",\"code\":\"INVALID_HOST\"}");
+        return -1;
+    }
 
     CURL *curl = curl_easy_init();
     if (!curl) {
-        snprintf(out, out_cap, "{\"error\":\"libcurl init failed\"}");
+        snprintf(out, out_cap,
+                 "{\"error\":\"libcurl init failed\",\"code\":\"TLS_INIT_FAILED\"}");
         return -1;
     }
 
@@ -592,6 +696,12 @@ int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, s
     curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
     curl_easy_setopt(curl, CURLOPT_CERTINFO, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+#ifdef CURLOPT_PROTOCOLS_STR
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#endif
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, discard_write_cb);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify_peer ? 1L : 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify_peer ? 2L : 0L);
@@ -621,8 +731,13 @@ int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, s
 
     if (res != CURLE_OK && chain_len == 0) {
         char esc_err[256];
+        char esc_h[192];
         tul_json_escape(curl_easy_strerror(res), esc_err, sizeof(esc_err));
-        snprintf(out, out_cap, "{\"error\":\"TLS handshake failed: %s\"}", esc_err);
+        tul_json_escape(host, esc_h, sizeof(esc_h));
+        snprintf(out, out_cap,
+                 "{\"error\":\"TLS handshake failed: %s\",\"code\":\"TLS_HANDSHAKE_FAILED\","
+                 "\"host\":\"%s\",\"port\":%d,\"curl_code\":%d}",
+                 esc_err, esc_h, port, (int)res);
         return -1;
     }
 
@@ -652,10 +767,10 @@ int tul_probe_tls_cert(const char *host, int port, int verify_peer, char *out, s
 int tul_run_target_audit(const char *target, const char *ports_spec, int timeout_ms,
                          char *out, size_t out_cap, int as_json)
 {
-    if (!target || target[0] == '\0' || !out || out_cap < 512U) {
+    if (!out || out_cap < 512U) {
         return -1;
     }
-    if (tul_has_shell_metachar(target) || strchr(target, '/') != NULL) {
+    if (!is_valid_tls_host(target) || tul_has_shell_metachar(target)) {
         snprintf(out, out_cap, as_json ? "{\"error\":\"invalid target\"}" : "Invalid target");
         return -1;
     }
@@ -744,34 +859,34 @@ int tul_run_target_audit(const char *target, const char *ports_spec, int timeout
         return 0;
     }
 
-    size_t pos = 0;
-    pos += (size_t)snprintf(out + pos, out_cap - pos,
-                            "=== TUL AUDIT: %s (%s) ===\n"
-                            "[DNS]   %s -> %s (%.2f ms)\n"
-                            "[PATH]  source=%s oif=%s gw=%s table=%u rpf=%s\n"
-                            "[PORTS] open=%d closed=%d filtered=%d\n",
-                            target, resolved_ip, target, resolved_ip, dns_rtt,
-                            hop_ok ? hop.source : "none",
-                            hop_ok ? hop.oif_name : "none",
-                            hop_ok ? hop.gateway : "none",
-                            hop_ok ? (unsigned)hop.table_id : 0U,
-                            (hop_ok && hop.rpf_ok) ? "PASS" : "WARN",
-                            scan.open_count, scan.closed_count, scan.filtered_count);
-    for (int i = 0; i < scan.port_count && pos + 128U < out_cap; ++i) {
+    size_t pos = 0U;
+    (void)tul_append_fmt(out, out_cap, &pos,
+                         "=== TUL AUDIT: %s (%s) ===\n"
+                         "[DNS]   %s -> %s (%.2f ms)\n"
+                         "[PATH]  source=%s oif=%s gw=%s table=%u rpf=%s\n"
+                         "[PORTS] open=%d closed=%d filtered=%d\n",
+                         target, resolved_ip, target, resolved_ip, dns_rtt,
+                         hop_ok ? hop.source : "none",
+                         hop_ok ? hop.oif_name : "none",
+                         hop_ok ? hop.gateway : "none",
+                         hop_ok ? (unsigned)hop.table_id : 0U,
+                         (hop_ok && hop.rpf_ok) ? "PASS" : "WARN",
+                         scan.open_count, scan.closed_count, scan.filtered_count);
+    for (int i = 0; i < scan.port_count; ++i) {
         const char *st = (scan.results[i].state == TUL_PORT_OPEN) ? "open" :
                          (scan.results[i].state == TUL_PORT_CLOSED) ? "closed" : "filtered";
-        pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                "        %5u/tcp  %-8s  %6.2f ms  %s\n",
-                                (unsigned)scan.results[i].port, st,
-                                scan.results[i].rtt_ms,
-                                scan.results[i].banner[0] ? scan.results[i].banner : "-");
+        if (tul_append_fmt(out, out_cap, &pos,
+                           "        %5u/tcp  %-8s  %6.2f ms  %s\n",
+                           (unsigned)scan.results[i].port, st,
+                           scan.results[i].rtt_ms,
+                           scan.results[i].banner[0] ? scan.results[i].banner : "-") != 0) {
+            break;
+        }
     }
-    if (pos + 256U < out_cap) {
-        pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                "[TLS]   %s\n[SHA256] %s",
-                                tls_checked ? tls_json : "skipped (no open 443/8443)",
-                                sha);
-    }
+    (void)tul_append_fmt(out, out_cap, &pos,
+                         "[TLS]   %s\n[SHA256] %s",
+                         tls_checked ? tls_json : "skipped (no open 443/8443)",
+                         sha);
     return 0;
 }
 
@@ -866,20 +981,52 @@ static int extract_service_ctrl_url(const char *xml, const char *svc_needle,
     return 0;
 }
 
+static int is_readonly_upnp_action(const char *action)
+{
+    if (!action) {
+        return 0;
+    }
+    return strcmp(action, "GetExternalIPAddress") == 0 ||
+           strcmp(action, "GetStatusInfo") == 0 ||
+           strcmp(action, "GetNATRSIPStatus") == 0 ||
+           strcmp(action, "GetCommonLinkProperties") == 0 ||
+           strcmp(action, "GetTotalBytesReceived") == 0 ||
+           strcmp(action, "GetTotalBytesSent") == 0;
+}
+
 static int upnp_soap_readonly(const char *base_origin, const char *ctrl_path,
                               const char *service_type, const char *action,
                               char *resp_out, size_t resp_cap)
 {
-    if (!base_origin || !ctrl_path || !ctrl_path[0] || !service_type || !action || !resp_out || resp_cap == 0) {
+    if (!base_origin || !ctrl_path || !ctrl_path[0] || !service_type || !action || !resp_out || resp_cap == 0U) {
         return -1;
     }
+    if (!is_readonly_upnp_action(action) || tul_has_shell_metachar(ctrl_path)) {
+        return -1;
+    }
+    for (const char *p = ctrl_path; *p != '\0'; ++p) {
+        if ((unsigned char)*p <= 0x20U || (unsigned char)*p >= 0x7FU) {
+            return -1;
+        }
+    }
+
     char url[512];
-    if (strncmp(ctrl_path, "http://", 7) == 0) {
-        snprintf(url, sizeof(url), "%s", ctrl_path);
+    int un = -1;
+    if (strncmp(ctrl_path, "http://", 7U) == 0 || strncmp(ctrl_path, "https://", 8U) == 0) {
+        /* Same-origin SSRF guard: absolute controlURL must stay on validated local base_origin */
+        size_t blen = strlen(base_origin);
+        if (strncmp(ctrl_path, base_origin, blen) != 0 ||
+            (ctrl_path[blen] != '/' && ctrl_path[blen] != '\0')) {
+            return -1;
+        }
+        un = snprintf(url, sizeof(url), "%s", ctrl_path);
     } else if (ctrl_path[0] == '/') {
-        snprintf(url, sizeof(url), "%s%s", base_origin, ctrl_path);
+        un = snprintf(url, sizeof(url), "%s%s", base_origin, ctrl_path);
     } else {
-        snprintf(url, sizeof(url), "%s/%s", base_origin, ctrl_path);
+        un = snprintf(url, sizeof(url), "%s/%s", base_origin, ctrl_path);
+    }
+    if (un <= 0 || (size_t)un >= sizeof(url)) {
+        return -1;
     }
 
     char soap_body[512];
@@ -909,6 +1056,9 @@ static int upnp_soap_readonly(const char *base_origin, const char *ctrl_path,
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 2000L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+#ifdef CURLOPT_PROTOCOLS_STR
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http");
+#endif
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
 
@@ -1144,6 +1294,12 @@ int tul_probe_upnp_igd(const char *custom_host, int check_ext, char *out, size_t
             char ebuf[128] = {0};
             curl_mem_t mem = { ebuf, 0, sizeof(ebuf) };
             curl_easy_setopt(ec, CURLOPT_URL, "https://api.ipify.org");
+            curl_easy_setopt(ec, CURLOPT_HTTPGET, 1L);
+            curl_easy_setopt(ec, CURLOPT_FOLLOWLOCATION, 0L);
+#ifdef CURLOPT_PROTOCOLS_STR
+            curl_easy_setopt(ec, CURLOPT_PROTOCOLS_STR, "https");
+            curl_easy_setopt(ec, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#endif
             curl_easy_setopt(ec, CURLOPT_TIMEOUT_MS, 2500L);
             curl_easy_setopt(ec, CURLOPT_WRITEFUNCTION, curl_write_cb);
             curl_easy_setopt(ec, CURLOPT_WRITEDATA, &mem);
@@ -1172,7 +1328,14 @@ int tul_probe_upnp_igd(const char *custom_host, int check_ext, char *out, size_t
     tul_sha256_hex((const uint8_t *)raw_sig, strlen(raw_sig), sha);
 
     if (as_json) {
+        char e_gw[128], e_wan[128], e_pub[128], e_st[128], e_nat[32], e_acc[128];
         char e_srv[256], e_loc[384], e_fr[256], e_mf[256], e_md[256];
+        tul_json_escape(gw, e_gw, sizeof(e_gw));
+        tul_json_escape(wan_ip, e_wan, sizeof(e_wan));
+        tul_json_escape(pub_ip, e_pub, sizeof(e_pub));
+        tul_json_escape(conn_status, e_st, sizeof(e_st));
+        tul_json_escape(nat_en, e_nat, sizeof(e_nat));
+        tul_json_escape(access_type, e_acc, sizeof(e_acc));
         tul_json_escape(ssdp_server, e_srv, sizeof(e_srv));
         tul_json_escape(ssdp_location, e_loc, sizeof(e_loc));
         tul_json_escape(friendly, e_fr, sizeof(e_fr));
@@ -1186,8 +1349,8 @@ int tul_probe_upnp_igd(const char *custom_host, int check_ext, char *out, size_t
                  "\"wan_access\":\"%s\",\"downstream_mbps\":%llu,\"upstream_mbps\":%llu,"
                  "\"wan_rx_bytes\":%llu,\"wan_tx_bytes\":%llu,"
                  "\"double_nat\":%s,\"cgnat\":%s,\"sha256\":\"%s\"}",
-                 gw, e_srv, e_loc, e_fr, e_mf, e_md, wan_ip, pub_ip,
-                 conn_status, up_sec, nat_en, access_type, down_mbps, up_mbps,
+                 e_gw, e_srv, e_loc, e_fr, e_mf, e_md, e_wan, e_pub,
+                 e_st, up_sec, e_nat, e_acc, down_mbps, up_mbps,
                  rx_b, tx_b, double_nat ? "true" : "false",
                  cgnat ? "true" : "false", sha);
     } else {
@@ -1297,20 +1460,23 @@ int tul_probe_latency(const char *host, uint16_t port, int count, int timeout_ms
                  e_host, ip, (unsigned)port, count, ok_cnt, loss_pct,
                  min_ms, avg_ms, max_ms, jitter_ms, sha);
     } else {
-        size_t pos = 0;
-        pos += (size_t)snprintf(out + pos, out_cap - pos,
-                                "TCP Latency %s (%s:%u) | %d/%d ok (%.1f%% loss)\n"
-                                "RTT: min=%.2f ms | avg=%.2f ms | max=%.2f ms | jitter=%.2f ms\n",
-                                host, ip, (unsigned)port, ok_cnt, count, loss_pct,
-                                min_ms, avg_ms, max_ms, jitter_ms);
-        if (ok_cnt > 0 && pos + 64U < out_cap) {
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "Samples: ");
-            for (int i = 0; i < ok_cnt && pos + 24U < out_cap; ++i) {
-                pos += (size_t)snprintf(out + pos, out_cap - pos, "%s%.2fms", i ? " " : "", samples[i]);
+        size_t pos = 0U;
+        (void)tul_append_fmt(out, out_cap, &pos,
+                             "TCP Latency %s (%s:%u) | %d/%d ok (%.1f%% loss)\n"
+                             "RTT: min=%.2f ms | avg=%.2f ms | max=%.2f ms | jitter=%.2f ms\n",
+                             host, ip, (unsigned)port, ok_cnt, count, loss_pct,
+                             min_ms, avg_ms, max_ms, jitter_ms);
+        if (ok_cnt > 0) {
+            if (tul_append_fmt(out, out_cap, &pos, "Samples: ") == 0) {
+                for (int i = 0; i < ok_cnt; ++i) {
+                    if (tul_append_fmt(out, out_cap, &pos, "%s%.2fms", i ? " " : "", samples[i]) != 0) {
+                        break;
+                    }
+                }
+                (void)tul_append_fmt(out, out_cap, &pos, "\n");
             }
-            pos += (size_t)snprintf(out + pos, out_cap - pos, "\n");
         }
-        snprintf(out + pos, out_cap - pos, "SHA-256: %s", sha);
+        (void)tul_append_fmt(out, out_cap, &pos, "SHA-256: %s", sha);
     }
     return (ok_cnt > 0) ? 0 : -1;
 }

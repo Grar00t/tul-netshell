@@ -10,7 +10,7 @@ static void print_usage(void)
 {
     printf("Usage: tul-netshell [--shell] [--tui] [--cmd \"<command>\" [--diagnose] [--json]]\n"
            "                    [--watch [ms] [target]] [--no-color] [--banner]\n"
-           "                    [--mcp] [--mcp-http [port]] [--help]\n");
+           "                    [--mcp] [--pipe] [--mcp-http [port]] [--help]\n");
 }
 
 int main(int argc, char **argv)
@@ -22,6 +22,7 @@ int main(int argc, char **argv)
     int watch_ms = 1000;
     const char *watch_target = NULL;
     int mcp_mode = 0;
+    int pipe_mode = 0;
     int mcp_http = 0;
     int http_port = 9000;
     int tui_mode = 0;
@@ -31,6 +32,8 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--mcp") == 0) {
             mcp_mode = 1;
+        } else if (strcmp(argv[i], "--pipe") == 0) {
+            pipe_mode = 1;
         } else if (strcmp(argv[i], "--mcp-http") == 0) {
             mcp_http = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -71,6 +74,9 @@ int main(int argc, char **argv)
 
     if (mcp_http) {
         return tul_mcp_serve_http(http_port);
+    }
+    if (pipe_mode) {
+        return tul_mcp_serve_pipe();
     }
     if (mcp_mode) {
         return tul_mcp_serve_stdio();

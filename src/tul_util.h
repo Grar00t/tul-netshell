@@ -69,12 +69,21 @@ int tul_base64_encode(const uint8_t *in, size_t len, char *out, size_t out_cap);
 
 void tul_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
 int tul_ct_streq(const char *a, const char *b);
+void tul_secure_wipe(void *ptr, size_t len);
 void tul_json_escape(const char *src, char *dst, size_t dst_cap);
+int tul_parse_int_strict(const char *s, long min_val, long max_val, long *out_val);
+int tul_append_fmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...);
 
 int tul_preview_rtbh(const char *cidr, const char *community, char *out, size_t out_cap);
 int tul_preview_flowspec(const char *cidr, const char *proto, int port, char *out, size_t out_cap);
 
+int tul_parse_acl_rules_ex(const char *spec, tul_acl_rule_t *rules, int max_rules,
+                           int *out_count, char *err_json, size_t err_cap);
 int tul_parse_acl_rules(const char *spec, tul_acl_rule_t *rules, int max_rules, int *out_count);
+int tul_acl_audit_and_simulate_ex(const tul_acl_rule_t *rules, int rule_count,
+                                  const char *src_ip, const char *dst_ip,
+                                  const char *proto, int dst_port,
+                                  tul_acl_audit_t *out, char *err_json, size_t err_cap);
 int tul_acl_audit_and_simulate(const tul_acl_rule_t *rules, int rule_count,
                                const char *src_ip, const char *dst_ip,
                                const char *proto, int dst_port,
