@@ -2,6 +2,7 @@
 #include "tul_util.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <ifaddrs.h>
 #include <linux/bpf.h>
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -82,8 +84,12 @@ int tul_get_ifaces(tul_iface_t *out, int max_count, int *out_count)
             }
             *colon = '\0';
             char *ifn = line;
-            while (*ifn == ' ') {
+            while (*ifn == ' ' || *ifn == '\t') {
                 ifn++;
+            }
+            size_t iflen = strlen(ifn);
+            while (iflen > 0U && (ifn[iflen - 1U] == ' ' || ifn[iflen - 1U] == '\t')) {
+                ifn[--iflen] = '\0';
             }
             unsigned long long rxb = 0, rp = 0, re = 0, rd = 0, rf = 0, rfr = 0, rc = 0, rm = 0;
             unsigned long long txb = 0, tp = 0, te = 0, td = 0;
@@ -251,7 +257,10 @@ int tul_get_summary(char *buf, size_t cap, int as_json)
         return -1;
     }
     char host[128] = "unknown";
-    gethostname(host, sizeof(host) - 1);
+    if (gethostname(host, sizeof(host) - 1U) != 0) {
+        snprintf(host, sizeof(host), "unknown");
+    }
+    host[sizeof(host) - 1U] = '\0';
     struct utsname uts;
     memset(&uts, 0, sizeof(uts));
     uname(&uts);
@@ -276,10 +285,17 @@ int tul_get_summary(char *buf, size_t cap, int as_json)
     }
 
     if (as_json) {
+        char e_host[256], e_sys[128], e_rel[128], e_user[128], e_pif[64], e_gw[64];
+        tul_json_escape(host, e_host, sizeof(e_host));
+        tul_json_escape(uts.sysname, e_sys, sizeof(e_sys));
+        tul_json_escape(uts.release, e_rel, sizeof(e_rel));
+        tul_json_escape(user, e_user, sizeof(e_user));
+        tul_json_escape(pif, e_pif, sizeof(e_pif));
+        tul_json_escape(gw, e_gw, sizeof(e_gw));
         snprintf(buf, cap,
                  "{\"host\":\"%s\",\"os\":\"%s %s\",\"user\":\"%s\","
                  "\"primary_iface\":\"%s\",\"gateway\":\"%s\"}",
-                 host, uts.sysname, uts.release, user, pif, gw);
+                 e_host, e_sys, e_rel, e_user, e_pif, e_gw);
     } else {
         snprintf(buf, cap,
                  "Host:      %s\nOS:        %s %s\nUser:      %s\n"
@@ -295,6 +311,12 @@ static int netlink_route_lookup(uint32_t dst_net_order, tul_route_hop_t *out)
     if (fd < 0) {
         return -1;
     }
+    struct timeval tv;
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
     struct {
         struct nlmsghdr nlh;
         struct rtmsg rtm;
@@ -321,19 +343,27 @@ static int netlink_route_lookup(uint32_t dst_net_order, tul_route_hop_t *out)
         return -1;
     }
 
-    uint8_t resp[4096];
-    ssize_t n = recv(fd, resp, sizeof(resp), 0);
+    union {
+        struct nlmsghdr align_hdr;
+        uint8_t raw[4096];
+    } resp;
+    ssize_t n;
+    do {
+        n = recv(fd, resp.raw, sizeof(resp.raw), 0);
+    } while (n < 0 && errno == EINTR);
     close(fd);
     if (n <= 0) {
         return -1;
     }
 
-    struct nlmsghdr *nlh = (struct nlmsghdr *)resp;
-    if (!NLMSG_OK(nlh, (unsigned int)n) || nlh->nlmsg_type == NLMSG_ERROR) {
+    struct nlmsghdr *nlh = &resp.align_hdr;
+    if (!NLMSG_OK(nlh, (size_t)n) ||
+        nlh->nlmsg_type != RTM_NEWROUTE ||
+        nlh->nlmsg_len < NLMSG_LENGTH(sizeof(struct rtmsg))) {
         return -1;
     }
     struct rtmsg *rtm = (struct rtmsg *)NLMSG_DATA(nlh);
-    int attrlen = (int)nlh->nlmsg_len - (int)NLMSG_LENGTH(sizeof(struct rtmsg));
+    int attrlen = (int)(nlh->nlmsg_len - NLMSG_LENGTH(sizeof(struct rtmsg)));
     out->table_id = rtm->rtm_table;
     snprintf(out->source, sizeof(out->source), "netlink");
     snprintf(out->gateway, sizeof(out->gateway), "direct");
@@ -341,22 +371,23 @@ static int netlink_route_lookup(uint32_t dst_net_order, tul_route_hop_t *out)
     snprintf(out->oif_name, sizeof(out->oif_name), "unknown");
 
     for (struct rtattr *rta = RTM_RTA(rtm); RTA_OK(rta, attrlen); rta = RTA_NEXT(rta, attrlen)) {
-        if (rta->rta_type == RTA_GATEWAY && RTA_PAYLOAD(rta) >= 4) {
+        unsigned short rtype = (unsigned short)(rta->rta_type & NLA_TYPE_MASK);
+        if (rtype == RTA_GATEWAY && RTA_PAYLOAD(rta) >= 4U) {
             struct in_addr g;
-            memcpy(&g, RTA_DATA(rta), 4);
+            memcpy(&g, RTA_DATA(rta), 4U);
             inet_ntop(AF_INET, &g, out->gateway, sizeof(out->gateway));
-        } else if (rta->rta_type == RTA_PREFSRC && RTA_PAYLOAD(rta) >= 4) {
+        } else if (rtype == RTA_PREFSRC && RTA_PAYLOAD(rta) >= 4U) {
             struct in_addr s;
-            memcpy(&s, RTA_DATA(rta), 4);
+            memcpy(&s, RTA_DATA(rta), 4U);
             inet_ntop(AF_INET, &s, out->pref_src, sizeof(out->pref_src));
-        } else if (rta->rta_type == RTA_OIF && RTA_PAYLOAD(rta) >= 4) {
+        } else if (rtype == RTA_OIF && RTA_PAYLOAD(rta) >= sizeof(int)) {
             int oif = 0;
             memcpy(&oif, RTA_DATA(rta), sizeof(int));
             char ifname[IF_NAMESIZE];
-            if (if_indextoname((unsigned int)oif, ifname)) {
+            if (oif > 0 && if_indextoname((unsigned int)oif, ifname)) {
                 snprintf(out->oif_name, sizeof(out->oif_name), "%s", ifname);
             }
-        } else if (rta->rta_type == RTA_TABLE && RTA_PAYLOAD(rta) >= 4) {
+        } else if (rtype == RTA_TABLE && RTA_PAYLOAD(rta) >= sizeof(uint32_t)) {
             memcpy(&out->table_id, RTA_DATA(rta), sizeof(uint32_t));
         }
     }
@@ -419,17 +450,54 @@ int tul_route_lookup_v4(const char *dst_ip, tul_route_hop_t *out)
 
 static int read_proc_file(const char *path, char *buf, size_t cap)
 {
+    if (!path || !buf || cap < 2U) {
+        return -1;
+    }
     FILE *fp = fopen(path, "r");
     if (!fp) {
         return -1;
     }
     size_t n = fread(buf, 1, cap - 1U, fp);
+    int io_err = ferror(fp);
     fclose(fp);
     buf[n] = '\0';
-    return (n > 0U) ? 0 : -1;
+    return (!io_err && n > 0U) ? 0 : -1;
 }
 
 typedef void (*kv_sink_fn)(const char *section, const char *key, uint64_t val, void *ctx);
+
+static int parse_proc_u64_token(const char *vt, uint64_t *out_val)
+{
+    if (!vt || vt[0] == '\0' || !out_val) {
+        return -1;
+    }
+    if (vt[0] == '-') {
+        /* Linux /proc/net/snmp emits signed -1 for Tcp: MaxConn; clamp valid negative ints to 0 */
+        if (!isdigit((unsigned char)vt[1])) {
+            return -1;
+        }
+        for (const char *q = vt + 1; *q != '\0'; ++q) {
+            if (!isdigit((unsigned char)*q)) {
+                return -1;
+            }
+        }
+        *out_val = 0ULL;
+        return 0;
+    }
+    for (const char *q = vt; *q != '\0'; ++q) {
+        if (!isdigit((unsigned char)*q)) {
+            return -1;
+        }
+    }
+    errno = 0;
+    char *endp = NULL;
+    unsigned long long parsed = strtoull(vt, &endp, 10);
+    if (errno == ERANGE || !endp || *endp != '\0') {
+        return -1;
+    }
+    *out_val = (uint64_t)parsed;
+    return 0;
+}
 
 static int parse_paired_proc_table(const char *buf, kv_sink_fn sink, void *ctx)
 {
@@ -448,8 +516,9 @@ static int parse_paired_proc_table(const char *buf, kv_sink_fn sink, void *ctx)
         const char *nl2 = strchr(p2, '\n');
         size_t len2 = nl2 ? (size_t)(nl2 - p2) : strlen(p2);
 
-        const char *c1 = memchr(p, ':', len1);
-        const char *c2 = memchr(p2, ':', len2);
+        const char *c1 = (const char *)memchr(p, ':', len1);
+        const char *c2 = (const char *)memchr(p2, ':', len2);
+        int matched = 0;
         if (c1 && c2) {
             size_t sl1 = (size_t)(c1 - p);
             size_t sl2 = (size_t)(c2 - p2);
@@ -475,22 +544,26 @@ static int parse_paired_proc_table(const char *buf, kv_sink_fn sink, void *ctx)
                 char *sk = NULL, *sv = NULL;
                 char *kt = strtok_r(kbuf, " \t\r", &sk);
                 char *vt = strtok_r(vbuf, " \t\r", &sv);
+                int valid_vals = 0;
                 while (kt && vt) {
-                    char *endp = NULL;
-                    long long parsed = strtoll(vt, &endp, 10);
-                    if (endp != vt) {
-                        uint64_t uval = (parsed < 0) ? 0ULL : (uint64_t)parsed;
+                    uint64_t uval = 0ULL;
+                    if (parse_proc_u64_token(vt, &uval) == 0) {
                         sink(sec, kt, uval, ctx);
+                        valid_vals++;
                     }
                     kt = strtok_r(NULL, " \t\r", &sk);
                     vt = strtok_r(NULL, " \t\r", &sv);
                 }
                 free(kbuf);
                 free(vbuf);
-                pairs_found++;
+                if (valid_vals > 0) {
+                    pairs_found++;
+                    matched = 1;
+                }
             }
         }
-        p = nl2 ? (nl2 + 1) : (p2 + len2);
+        /* On mismatch, advance by 1 line so a stray line cannot desynchronize subsequent pairs */
+        p = matched ? (nl2 ? (nl2 + 1) : (p2 + len2)) : p2;
     }
     return (pairs_found > 0) ? 0 : -1;
 }
@@ -615,11 +688,20 @@ int tul_parse_softnet_buf(const char *buf, tul_softnet_cpu_t *out, int max_cpus,
             char line[512];
             memcpy(line, p, len);
             line[len] = '\0';
+            int hex_ok = 1;
+            for (size_t i = 0U; i < len; ++i) {
+                unsigned char c = (unsigned char)line[i];
+                if (!(isxdigit(c) || c == ' ' || c == '\t' || c == '\r')) {
+                    hex_ok = 0;
+                    break;
+                }
+            }
             unsigned long long c0 = 0, c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0;
             unsigned long long c6 = 0, c7 = 0, c8 = 0, c9 = 0, c10 = 0;
-            int got = sscanf(line,
-                             "%llx %llx %llx %llx %llx %llx %llx %llx %llx %llx %llx",
-                             &c0, &c1, &c2, &c3, &c4, &c5, &c6, &c7, &c8, &c9, &c10);
+            int got = hex_ok ? sscanf(line,
+                                      "%llx %llx %llx %llx %llx %llx %llx %llx %llx %llx %llx",
+                                      &c0, &c1, &c2, &c3, &c4, &c5, &c6, &c7, &c8, &c9, &c10)
+                             : 0;
             if (got >= 3) {
                 tul_softnet_cpu_t *st = &out[(*out_count)++];
                 memset(st, 0, sizeof(*st));
@@ -703,15 +785,16 @@ static void parse_xdp_nested(const struct rtattr *xdp_rta, tul_xdp_status_t *st)
     int rem = (int)RTA_PAYLOAD(xdp_rta);
     const struct rtattr *sub = (const struct rtattr *)RTA_DATA(xdp_rta);
     for (; RTA_OK(sub, rem); sub = RTA_NEXT(sub, rem)) {
-        if (sub->rta_type == IFLA_XDP_ATTACHED && RTA_PAYLOAD(sub) >= 1U) {
+        unsigned short stype = (unsigned short)(sub->rta_type & NLA_TYPE_MASK);
+        if (stype == IFLA_XDP_ATTACHED && RTA_PAYLOAD(sub) >= 1U) {
             uint8_t mode = 0;
             memcpy(&mode, RTA_DATA(sub), 1U);
             st->xdp_attached = mode;
             snprintf(st->xdp_mode, sizeof(st->xdp_mode), "%s", xdp_mode_str(mode));
-        } else if ((sub->rta_type == IFLA_XDP_PROG_ID ||
-                    sub->rta_type == IFLA_XDP_DRV_PROG_ID ||
-                    sub->rta_type == IFLA_XDP_SKB_PROG_ID ||
-                    sub->rta_type == IFLA_XDP_HW_PROG_ID) &&
+        } else if ((stype == IFLA_XDP_PROG_ID ||
+                    stype == IFLA_XDP_DRV_PROG_ID ||
+                    stype == IFLA_XDP_SKB_PROG_ID ||
+                    stype == IFLA_XDP_HW_PROG_ID) &&
                    RTA_PAYLOAD(sub) >= sizeof(uint32_t)) {
             uint32_t pid = 0;
             memcpy(&pid, RTA_DATA(sub), sizeof(uint32_t));
@@ -733,6 +816,11 @@ int tul_get_xdp_all(tul_xdp_status_t *out, int max_count, int *out_count)
     if (fd < 0) {
         return -1;
     }
+    struct timeval tv;
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     struct {
         struct nlmsghdr nlh;
@@ -762,12 +850,15 @@ int tul_get_xdp_all(tul_xdp_status_t *out, int max_count, int *out_count)
 
     int done = 0;
     while (!done) {
-        ssize_t n = recv(fd, buf, 32768U, 0);
+        ssize_t n;
+        do {
+            n = recv(fd, buf, 32768U, 0);
+        } while (n < 0 && errno == EINTR);
         if (n <= 0) {
             break;
         }
         for (struct nlmsghdr *nlh = (struct nlmsghdr *)buf;
-             NLMSG_OK(nlh, (unsigned int)n);
+             n > 0 && NLMSG_OK(nlh, (size_t)n);
              nlh = NLMSG_NEXT(nlh, n)) {
             if (nlh->nlmsg_type == NLMSG_DONE) {
                 done = 1;
@@ -780,8 +871,11 @@ int tul_get_xdp_all(tul_xdp_status_t *out, int max_count, int *out_count)
             if (nlh->nlmsg_type != RTM_NEWLINK || *out_count >= max_count) {
                 continue;
             }
+            if (nlh->nlmsg_len < NLMSG_LENGTH(sizeof(struct ifinfomsg))) {
+                continue;
+            }
             struct ifinfomsg *ifi = (struct ifinfomsg *)NLMSG_DATA(nlh);
-            int attrlen = (int)nlh->nlmsg_len - (int)NLMSG_LENGTH(sizeof(struct ifinfomsg));
+            int attrlen = (int)(nlh->nlmsg_len - NLMSG_LENGTH(sizeof(struct ifinfomsg)));
             tul_xdp_status_t *st = &out[(*out_count)++];
             memset(st, 0, sizeof(*st));
             st->ifindex = ifi->ifi_index;
@@ -789,11 +883,15 @@ int tul_get_xdp_all(tul_xdp_status_t *out, int max_count, int *out_count)
             snprintf(st->xdp_mode, sizeof(st->xdp_mode), "none");
 
             for (struct rtattr *rta = IFLA_RTA(ifi); RTA_OK(rta, attrlen); rta = RTA_NEXT(rta, attrlen)) {
-                if (rta->rta_type == IFLA_IFNAME && RTA_PAYLOAD(rta) > 0U) {
-                    snprintf(st->ifname, sizeof(st->ifname), "%.*s",
-                             (int)(RTA_PAYLOAD(rta) < 31U ? RTA_PAYLOAD(rta) : 31U),
-                             (const char *)RTA_DATA(rta));
-                } else if (rta->rta_type == IFLA_STATS64 &&
+                unsigned short rtype = (unsigned short)(rta->rta_type & NLA_TYPE_MASK);
+                if (rtype == IFLA_IFNAME && RTA_PAYLOAD(rta) > 0U) {
+                    size_t nlen = strnlen((const char *)RTA_DATA(rta), RTA_PAYLOAD(rta));
+                    if (nlen >= sizeof(st->ifname)) {
+                        nlen = sizeof(st->ifname) - 1U;
+                    }
+                    memcpy(st->ifname, RTA_DATA(rta), nlen);
+                    st->ifname[nlen] = '\0';
+                } else if (rtype == IFLA_STATS64 &&
                            RTA_PAYLOAD(rta) >= sizeof(struct rtnl_link_stats64)) {
                     struct rtnl_link_stats64 s64;
                     memcpy(&s64, RTA_DATA(rta), sizeof(s64));
@@ -802,7 +900,7 @@ int tul_get_xdp_all(tul_xdp_status_t *out, int max_count, int *out_count)
                     st->rx_dropped = (uint64_t)s64.rx_dropped;
                     st->tx_packets = (uint64_t)s64.tx_packets;
                     st->tx_dropped = (uint64_t)s64.tx_dropped;
-                } else if (rta->rta_type == IFLA_XDP) {
+                } else if (rtype == IFLA_XDP) {
                     parse_xdp_nested(rta, st);
                 }
             }
